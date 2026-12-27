@@ -13,11 +13,11 @@ import salt.loader
 def expected(api):
     groups = [set(), set()]
     for row in api.read_text(encoding="utf8").splitlines():
-        if row.startswith("| `iis_"):
+        if row.startswith("| [`iis_"):
             module, *columns = row.split("|")[1:4]
             for names, column in zip(groups, columns):
                 for name in re.findall(r"`(\w+)`", column):
-                    names.add(module.strip(" `") + "." + name)
+                    names.add(module.split("`")[1] + "." + name)
     if list(map(len, groups)) != [76, 29]:
         raise ValueError("API inventory changed; review expected coverage")
     return groups
