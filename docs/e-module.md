@@ -26,3 +26,5 @@ its presence. Changing paths or applying `absent` never deletes an endpoint;
 review unused endpoints separately. No arguments, nested locations, environment
 settings, feature installation or binary validation. Install CGI support and
 secure the processor before applying. Do not manage this handler twice.
+
+Handler option strings such as request patterns and script processor paths must use ASCII and match the supported option syntax. This keeps validation consistent between Python and Windows PowerShell.

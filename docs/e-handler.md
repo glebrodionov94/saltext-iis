@@ -36,3 +36,5 @@ and simple CLR types or assembly-qualified types with Version, Culture and
 PublicKeyToken. Unsupported options fail without returning their values. Do not
 supply credentials. No module installation, binary checks or locking changes.
 Do not manage the same handler through `iis_module` and `iis_handler`.
+
+Handler option strings such as request patterns and script processor paths must use ASCII and match the supported option syntax. This keeps validation consistent between Python and Windows PowerShell.

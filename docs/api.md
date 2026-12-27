@@ -23,3 +23,4 @@ Development API: 76 execution functions and 29 state functions. Follow a resourc
 | [`iis_backup`](c-backup.md) | `list`, `create`, `remove` | — |
 | [`iis_worker`](a-worker.md) | `list` | — |
 | [`iis_container`](d-container.md) | `get`, `set` | `configured` |
+[Windows qualification and limitations](qualification.md)
