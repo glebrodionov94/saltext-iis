@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "saltext-iis"
+version = "0.0.0.dev0"
+description = "Salt extension for Microsoft Internet Information Services (IIS)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+classifiers = ["Development Status :: 1 - Planning", "Operating System :: Microsoft :: Windows"]
+
+[project.urls]
+Repository = "https://github.com/glebrodionov94/saltext-iis"
+Issues = "https://github.com/glebrodionov94/saltext-iis/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["saltext.iis", "saltext.iis.*"]
+namespaces = true
