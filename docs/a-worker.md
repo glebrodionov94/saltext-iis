@@ -1,0 +1,16 @@
+# Worker snapshot
+
+```bash
+salt '*' iis_worker.list
+salt '*' iis_worker.list apppool=Web
+```
+
+Returns a list of `{pid, apppool}` records ordered by numeric process ID.
+The optional `apppool` filter uses exact, case-insensitive names. Idle and
+absent pools both yield `[]`; use `iis_apppool.get` to check existence.
+No command lines, requests, credentials, or process control. Workers can
+change after enumeration; no declarative state is provided.
+
+Compared with `win_iis.list_worker_processes` at
+`e25996f4fcc9b9639e6f518d04921b687a4d336e`, the selector is optional and
+the result is a list rather than a PID-keyed dictionary.

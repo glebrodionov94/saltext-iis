@@ -1,0 +1,21 @@
+# Static content mappings
+
+`iis_mimetype.get`, `test`, `set` and `remove` use a dotted `extension` key;
+`set` and `test` take a bare `mime_type` without parameters. The `present` and
+`absent` states default `extension` to the state ID. A changed type replaces the
+existing value. Removal targets the extension even if its type has changed.
+
+```yaml
+serve-webp:
+  iis_mimetype.present:
+    - extension: .webp
+    - mime_type: image/webp
+    - site: Example
+```
+
+Compared with WebAdministrationDsc IisMimeTypeMapping (6fe14c3a), `site`
+selects an existing site location in local ApplicationHost.config; omit for server
+scope. Arbitrary ConfigurationPath, remote computers, web.config, application
+paths, catch-all extensions and parameterized types are not supported. Changing
+site inheritance may leave a remove directive. No MIME sniffing or role install.
+Salt win_iis (e25996f4) offers generic configuration rather than this resource.
