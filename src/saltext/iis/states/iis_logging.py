@@ -16,6 +16,8 @@ def configured(
 ):
     """Set logging defaults. Name is a Salt label only.
 
+    Review flags and custom sources for sensitive request data.
+
     No writes on convergence or preview; pending preview returns result None.
 
     .. code-block:: yaml

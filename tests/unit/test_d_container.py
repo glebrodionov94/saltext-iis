@@ -71,3 +71,30 @@ class Resource(TestCase):
             self.call.return_value = response
             with self.assertRaises(CommandExecutionError):
                 mod.get("Example", "Sites", ["serverAutoStart"])
+
+    def test_numeric_schema_boundaries(self):
+        for container, key, low, high in [
+            ("Sites", "limits.maxBandwidth", 1024, 4294967295),
+            ("Sites", "limits.maxConnections", 0, 4294967295),
+            ("AppPools", "processModel.maxProcesses", 0, 2147483647),
+            ("AppPools", "queueLength", 10, 65535),
+        ]:
+            with self.subTest(key=key):
+                self.call.reset_mock()
+                for invalid in [True, float(low), str(high), low - 1, high + 1]:
+                    with self.assertRaises(SaltInvocationError):
+                        mod.set_("Demo", container, {key: invalid}, test=True)
+                self.call.assert_not_called()
+                self.call.return_value = {key: low}
+                self.assertEqual(mod.set_("Demo", container, {key: high}, test=True),
+                                 {"changes": {key: {"old": low, "new": high}}})
+                self.call.return_value = {key: high + 1}
+                with self.assertRaises(CommandExecutionError):
+                    mod.get("Demo", container, [key])
+
+    def test_container_does_not_own_request_filtering(self):
+        for container in ("Sites", "AppPools"):
+            for key in ("requestLimits.maxUrl", "limits.maxQueryString", "sslFlags", "logFile.directory"):
+                with self.assertRaises(SaltInvocationError):
+                    mod.set_("Demo", container, {key: 1})
+        self.call.assert_not_called()

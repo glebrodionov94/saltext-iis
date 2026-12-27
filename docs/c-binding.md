@@ -4,8 +4,14 @@
 (`http` or `https`), `ip_address` (`*` or an explicit address), numeric `port`
 (default 80/443) and ASCII DNS `host_header` (default empty). Use bare IPv6
 in `ip_address`, bracketed IPv6 in the `binding` selector for `modify`.
-The state ID is just a label. Explicit `ssl_flags` reconciles 0 or 1 (SNI,
-requires a host); omission preserves flags and defaults to 0 at creation.
+The state ID is just a label. Omitted `ssl_flags` preserves existing flags
+and defaults to 0 on creation. An explicit integer replaces the entire mask.
+Use 0 for IP:port, or include bit 1 for SNI (requires an ASCII DNS host,
+not an IP literal). Other HTTPS bits disable HTTP/2 (4), OCSP stapling (8),
+QUIC (16), TLS 1.3 over TCP (32) or legacy TLS (64). For example, 5 means
+SNI with HTTP/2 disabled. Only use flags supported by the installed IIS
+management API. These options can affect availability and TLS security;
+they do not configure machine-wide protocol policy.
 
 ```yaml
 demo-web:
@@ -22,11 +28,14 @@ salt '*' iis_binding.modify site=Demo binding='*:8080:demo.example.org' port=808
 `modify` targets an existing source, not a rename state. Moving it again
 requires the new selector. No protocol switches or bulk pruning. HTTPS
 changes require a dedicated port and no HTTP.sys certificate registration;
-unbind first. Removing an endpoint can interrupt service. Configuration-only
-removal does not remove a certificate. Do not edit IIS concurrently.
+unbind first. The source port is rechecked on move and removal. Even absent
+HTTPS endpoints require a clear port on removal: investigate shared or stale
+registrations manually. Removing an endpoint can interrupt service. Removal
+is configuration-only, not a way to delete a certificate. Do not edit IIS
+concurrently. Shared IIS configuration is not supported for changes.
 
 Compared with DSC WebSite.BindingInfo and win_iis, this does not manage
-non-HTTP protocols, wildcard DNS, central certificate store, extended flags,
-or subject selection. Certificate assignment and access requirements belong
+non-HTTP protocols, wildcard DNS, central certificate store (masks containing
+bit 2), unknown flags or subject selection. Certificate assignment and access requirements belong
 to iis_certificate and iis_ssl, respectively. Requires modern IIS and, for
 all mutations, the WebAdministration provider. No service restart is issued.

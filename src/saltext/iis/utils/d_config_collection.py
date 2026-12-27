@@ -8,6 +8,7 @@ from saltext.iis.utils import backend, d_config
 
 
 _KEYS = {
+    "headerLimits": ("header", r"[A-Za-z0-9][A-Za-z0-9_-]*"),
     "verbs": ("verb", r"[A-Za-z][A-Za-z0-9_-]*"),
     "hiddenSegments": ("segment", r"[A-Za-z0-9_.-]+"),
     "fileExtensions": ("fileExtension", r"\.[A-Za-z0-9_-]+"),
@@ -16,7 +17,11 @@ _KEYS = {
 _LOOKUP = d_config.SECTION + r"""
 $sectionName = 'system.webServer/security/requestFiltering'
 $section = Resolve-Section $sectionName
-$items = $section.GetChildElement($p.collection).GetCollection()
+function Get-Entries($owner) {
+    if ($p.collection -eq 'headerLimits') { $owner = $owner.GetChildElement('requestLimits') }
+    return ,$owner.GetChildElement($p.collection).GetCollection()
+}
+$items = Get-Entries $section
 function Find-Entry($entries) {
     foreach ($candidate in $entries) {
         if ([string]::Equals($candidate.GetAttributeValue($p.attribute), $p.key,
@@ -25,42 +30,52 @@ function Find-Entry($entries) {
 }
 $found = @(Find-Entry $items)
 if ($found.Count -gt 1) { throw 'Ambiguous request-filtering key' }
+# A clear/remove marker may hide a parent key even when there is no effective row.
+# AppHost can also mark parent entries in the same file as locally stored.
+$shadowed = $false
+if ($null -ne $p.location) {
+    $scope = ''
+    foreach ($part in $p.location.Split('/')) {
+        $parent = $cfg.GetSection($sectionName, $scope)
+        $others = Get-Entries $parent
+        if (@(Find-Entry $others).Count -ne 0) { $shadowed = $true; break }
+        $scope = ($scope + '/' + $part).TrimStart('/')
+    }
+}
 $row = $null
 if ($found.Count -eq 1) {
     $entry = $found[0]
-    $local = $entry.IsLocallyStored
-    # AppHost can mark a parent entry as locally stored in the same file.
-    if ($null -ne $p.location) {
-        $parts = $p.location.Split('/')
-        $scope = ''
-        foreach ($part in $parts) {
-            $parent = $cfg.GetSection($sectionName, $scope)
-            $others = $parent.GetChildElement($p.collection).GetCollection()
-            if (@(Find-Entry $others).Count -ne 0) { $local = $false }
-            $scope = ($scope + '/' + $part).TrimStart('/')
-        }
-    }
+    $local = $entry.IsLocallyStored -and !$shadowed
     $row = @{key=$entry.GetAttributeValue($p.attribute); local=$local}
-    if ($p.collection -ne 'hiddenSegments') { $row.allowed = $entry.GetAttributeValue('allowed') }
+    if ($p.collection -eq 'headerLimits') { $row.size_limit = $entry.GetAttributeValue('sizeLimit') }
+    elseif ($p.collection -ne 'hiddenSegments') { $row.allowed = $entry.GetAttributeValue('allowed') }
 }
 """
 
-_READ = _LOOKUP + "\nif ($null -ne $row) { $row } else { @{absent=$true} }"
+_READ = _LOOKUP + "\nif ($null -ne $row) { $row } elseif ($shadowed) { @{absent=$true;shadowed=$true} } else { @{absent=$true} }"
 _WRITE = _LOOKUP + r"""
+function Set-EntryValue($item) {
+    if ($p.collection -eq 'headerLimits') {
+        $item.SetAttributeValue('sizeLimit', [long][uint32]$p.new.size_limit)
+    } elseif ($p.collection -ne 'hiddenSegments') {
+        $item.SetAttributeValue('allowed', $p.new.allowed)
+    }
+}
 if ($section.IsLocked) { throw 'Locked section' }
 if ($null -eq $row) {
-    if ($null -ne $p.old -or $null -eq $p.new) { throw 'Entry changed' }
+    if ($shadowed -or $null -ne $p.old -or $null -eq $p.new) { throw 'Entry changed' }
     $entry = $items.CreateElement('add')
     $entry.SetAttributeValue($p.attribute, $p.key)
-    if ($p.collection -ne 'hiddenSegments') { $entry.SetAttributeValue('allowed', $p.new.allowed) }
+    Set-EntryValue $entry
     [void]$items.Add($entry)
 } else {
     if (!$row.local -or $null -eq $p.old -or $row.key -cne $p.old.key -or
-        ($p.collection -ne 'hiddenSegments' -and $row.allowed -ne $p.old.allowed)) {
+        ($p.collection -eq 'headerLimits' -and $row.size_limit -ne $p.old.size_limit) -or
+        ($p.collection -in 'verbs','fileExtensions' -and $row.allowed -ne $p.old.allowed)) {
         throw 'Entry inherited or changed'
     }
     if ($null -eq $p.new) { [void]$items.Remove($entry) }
-    else { $entry.SetAttributeValue('allowed', $p.new.allowed) }
+    else { Set-EntryValue $entry }
 }
 $sm.CommitChanges()
 $true
@@ -69,7 +84,7 @@ $true
 
 def selector(collection, key, location):
     if not isinstance(collection, str) or collection not in _KEYS:
-        raise SaltInvocationError("Use verbs, hiddenSegments or fileExtensions")
+        raise SaltInvocationError("Use verbs, hiddenSegments, fileExtensions or headerLimits")
     attr, pattern = _KEYS[collection]
     if not isinstance(key, str) or not re.fullmatch(pattern, key) or key in (".", ".."):
         raise SaltInvocationError("Invalid request-filtering key")
@@ -77,9 +92,19 @@ def selector(collection, key, location):
             "location": d_config.location_path(location)}
 
 
-def desired(target, allowed):
+def _valid_size(value):
+    return type(value) is int and 0 <= value < 2**32
+
+
+def desired(target, allowed, size_limit):
     row = {"key": target["key"], "local": True}
-    if target["collection"] == "hiddenSegments":
+    if target["collection"] == "headerLimits":
+        if allowed is not None or not _valid_size(size_limit):
+            raise SaltInvocationError("headerLimits requires only an unsigned 32-bit size_limit")
+        row["size_limit"] = size_limit
+    elif size_limit is not None:
+        raise SaltInvocationError("size_limit is only valid for headerLimits")
+    elif target["collection"] == "hiddenSegments":
         if allowed is not None:
             raise SaltInvocationError("hiddenSegments takes only a key")
     elif type(allowed) is bool:
@@ -89,15 +114,23 @@ def desired(target, allowed):
     return row
 
 
-def read(target):
+def read(target, for_set=False):
     row = backend.run(_READ, target)
     if isinstance(row, dict) and len(row) == 1 and row.get("absent") is True:
         return None
+    if (isinstance(row, dict) and row.keys() == {"absent", "shadowed"}
+            and row["absent"] is True and row["shadowed"] is True and target["location"] is not None):
+        if for_set:
+            raise CommandExecutionError("Cannot replace a masked parent entry")
+        return None
     keys = {"key", "local"}
-    if target["collection"] != "hiddenSegments":
+    if target["collection"] == "headerLimits":
+        keys.add("size_limit")
+    elif target["collection"] != "hiddenSegments":
         keys.add("allowed")
     if (not isinstance(row, dict) or row.keys() != keys or not isinstance(row["key"], str)
             or not row["key"].isascii() or row["key"].lower() != target["key"].lower()
+            or not _valid_size(row.get("size_limit", 0))
             or type(row["local"]) is not bool or type(row.get("allowed", False)) is not bool):
         raise CommandExecutionError("Unexpected IIS collection response")
     return row
@@ -106,13 +139,13 @@ def read(target):
 def matches(old, new):
     if old is None or new is None:
         return old is new
-    return old.get("allowed") == new.get("allowed")
+    return all(old.get(k) == new.get(k) for k in ("allowed", "size_limit"))
 
 
 def apply(target, new, test):
     backend.check_test(test)
     with backend.locked():
-        old = read(target)
+        old = read(target, for_set=new is not None)
         if matches(old, new):
             return {"changes": {}}
         if old is not None:

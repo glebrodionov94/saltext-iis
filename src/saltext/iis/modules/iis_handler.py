@@ -20,7 +20,7 @@ def get(name, site=None):
 
         salt '*' iis_handler.get name=Demo
     """
-    return _resource.read(_resource.target(name, site))
+    return _resource.project(_resource.read(_resource.target(name, site)))
 
 
 def test(
@@ -51,6 +51,8 @@ def set_(
 ):
     """Return planned or verified changes. Creation needs path and verb.
 
+    Site additions precede inherited mappings. Server names are read-only at a site.
+
     CLI Example:
 
     .. code-block:: bash
@@ -65,7 +67,7 @@ def set_(
 
 
 def remove(name, site=None, test=False):
-    """Return planned or verified removal changes. Omit site for server scope.
+    """Return planned or verified removal changes. Inherited names are read-only.
 
     CLI Example:
 

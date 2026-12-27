@@ -33,7 +33,7 @@ $key = $p.key
 $hash = 'certhash=' + $p.thumbprint
 $app = 'appid={' + $p.app_id + '}'
 $store = 'certstorename=' + $p.store
-$null = & $netsh http add sslcert $key $hash $app $store
+$null = & $netsh http add sslcert $key $hash $app $store @options
 if ($LASTEXITCODE -ne 0) { throw 'HTTP.sys refused the registration' }
 $true
 """
@@ -42,13 +42,14 @@ $true
 def bind(site, thumbprint, store="My", ip_address="*", port=443, host_header="", test=False):
     """
     Register an installed LocalMachine certificate; return certificate changes.
-    Requires an existing HTTPS binding on a dedicated port. No replacement.
+    Requires an existing HTTPS binding on a dedicated, unreserved port.
+    Uses the binding flags; never replaces a registration.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_certificate.bind site=Demo thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 test=True
+        salt '*' iis_certificate.bind site=Demo port=8443 thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 test=True
     """
     _backend.check_test(test)
     cert = _resource.certificate(thumbprint, store)
@@ -58,7 +59,7 @@ def bind(site, thumbprint, store="My", ip_address="*", port=443, host_header="",
         wanted = dict(row, **cert, managed=True)
         if current and current != wanted:
             raise _Error("Unbind the previous certificate explicitly before rotation")
-        if _backend.run(_resource.CHECK + "$valid", cert) is not True:
+        if _backend.run(_resource.CHECK + "$valid", dict(cert, options=payload["options"])) is not True:
             raise _Error("Expected a currently valid machine certificate with a private key")
         if current:
             return {"changes": {}}
@@ -91,7 +92,7 @@ def unbind(site, thumbprint, store="My", ip_address="*", port=443, host_header="
 
     .. code-block:: bash
 
-        salt '*' iis_certificate.unbind site=Demo thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 test=True
+        salt '*' iis_certificate.unbind site=Demo port=8443 thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 test=True
     """
     _backend.check_test(test)
     cert = _resource.certificate(thumbprint, store)

@@ -25,14 +25,17 @@ standard-logging:
 Compared with WebAdministrationDsc IisLogging (6fe14c3a), `log_path` is
 optional and limited to local drive or environment-rooted paths. `enabled`
 is additional. `log_format` accepts IIS, NCSA or W3C. `log_flags` replaces the
-entire flag set using a nonempty list of IIS W3C names. Flags, custom fields
-and `log_target_w3c` (`File`, `ETW`, `File,ETW`) imply W3C. `log_period` accepts
+entire flag set using a nonempty list of IIS W3C names. Flags, custom fields with
+`ensure: Present` (the default) and `log_target_w3c` (`File`, `ETW`, `File,ETW`)
+imply W3C. Removing custom fields alone (`ensure: Absent` for every entry)
+preserves the current log format. `log_period` accepts
 Hourly, Daily, Weekly, Monthly or MaxSize. `log_truncate_size` (1048576 to
 4294967295 bytes) implies MaxSize. Contradictions fail instead of silently
 overriding one option. Omitted settings are otherwise preserved.
 
 Custom fields are patched by name, not purged. `ensure` defaults to Present.
 Source types: RequestHeader, ResponseHeader, ServerVariable. Use simple ASCII
-names; common credential header names are rejected. Only select sources and
+names; common credential names, session IDs, QUERY_STRING and
+UNENCODED_URL are rejected as new sources. This is not a complete filter. Only select sources and
 standard flags appropriate to your privacy policy: the module cannot determine
 which request values contain secrets. Log contents are never fetched.

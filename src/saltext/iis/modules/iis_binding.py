@@ -48,10 +48,10 @@ def _change(data, old, new, test):
     if old == new:
         return {"changes": {}}
     if old:
-        if old["ssl_flags"] not in (0, 1):
-            raise _Error("Unsupported HTTPS binding flags")
+        _resource.require_flags(data, old)
         _resource.free(data, old)
     if new:
+        _resource.require_flags(data, new)
         destination = _resource.locate(data, new)
         if destination and destination is not old:
             raise _Error("Destination binding already exists")
@@ -68,6 +68,8 @@ def _change(data, old, new, test):
         previous = _resource.locate(after, old) if old else None
         if previous and previous is not actual:
             raise _Error("Previous binding still present")
+        if old and old["protocol"] == "https":
+            _resource.free(after, old, actual)
         if actual:
             _resource.free(after, actual)
     return {"changes": {"binding": {"old": old, "new": new}}}
@@ -77,7 +79,9 @@ def create(site, protocol="http", ip_address="*", port=None, host_header="", ssl
     """
     Ensure an endpoint exists. Return binding changes, empty on repeat.
     Omitted ssl_flags defaults to zero on creation and preserves existing flags.
-    HTTPS changes require a dedicated port without a certificate.
+    HTTPS changes require a dedicated port without a certificate. Bit 1 is SNI;
+    bits 4/8/16/32/64 disable HTTP/2, OCSP stapling, QUIC, TLS 1.3 over TCP
+    or legacy TLS respectively, subject to installed IIS support.
 
     CLI Example:
 
@@ -122,8 +126,6 @@ def modify(site, binding, protocol="http", ip_address=None, port=None, host_head
         row["site"] = old["site"]
         if ssl_flags is None:
             row["ssl_flags"] = old["ssl_flags"]
-        if row["ssl_flags"] == 1 and not row["binding"].rsplit(":", 1)[1]:
-            raise _Error("Cannot clear the SNI host")
         if _resource.parts(row["binding"]) == _resource.parts(old["binding"]):
             row["binding"] = old["binding"]
         return _change(data, old, row, test)
@@ -132,6 +134,7 @@ def modify(site, binding, protocol="http", ip_address=None, port=None, host_head
 def remove(site, protocol="http", ip_address="*", port=None, host_header="", test=False):
     """
     Remove only an unassigned endpoint. Return changes or an empty diff if absent.
+    Even absent HTTPS endpoints require a clear port to rule out stale registrations.
 
     CLI Example:
 
@@ -143,4 +146,7 @@ def remove(site, protocol="http", ip_address="*", port=None, host_header="", tes
     row = _resource.endpoint(site, protocol, ip_address, port, host_header)
     with _backend.locked():
         data = _resource.observe(site, True)
-        return _change(data, _resource.locate(data, row), None, test)
+        old = _resource.locate(data, row)
+        if old is None and protocol == "https":
+            _resource.free(data, row)
+        return _change(data, old, None, test)

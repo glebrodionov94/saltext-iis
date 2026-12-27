@@ -25,6 +25,23 @@ $items = @(foreach ($bk in Get-WebConfigurationBackup -WarningAction Stop) {
 """
 
 
+TARGET = READ + r"""
+$found = @($items | Where-Object { $_.name -eq $p.name })
+$path = Join-Path $root $p.name
+$safe = $false
+if (!$found.Count) {
+    $safe = !(Test-Path -LiteralPath $path)
+} elseif ($found.Count -eq 1) {
+    foreach ($child in Get-ChildItem -LiteralPath $path -Force) {
+        if ($child.PSIsContainer -or ($child.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected backup contents'
+        }
+        if ($child.Name -eq 'applicationHost.config' -and $child.Length -gt 0) { $safe = $true }
+    }
+}
+"""
+
+
 def inventory(data):
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise CommandExecutionError("IIS backup inventory unavailable")

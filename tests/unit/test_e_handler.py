@@ -24,6 +24,14 @@ class Tests(TestCase):
         self.addCleanup(mock.stop)
         return mock.start()
 
+    def test_handler_rejects_nonportable_options_before_provider(self):
+        self.run_ps.return_value = None
+        for preview in (True, False):
+            with self.subTest(preview=preview):
+                with self.assertRaises(SaltInvocationError):
+                    api.set_("Demo", path="*.demo\u00b2", verb="GET", test=preview)
+                self.run_ps.assert_not_called()
+
     def test_handler_lifecycle(self):
         desired = dict(name="Demo", path="*.demo", verb="GET,POST", modules="StaticFileModule",
                        allow_path_info=False, response_buffer_limit=0)
@@ -82,3 +90,27 @@ class Tests(TestCase):
                                         resource_type="File", type="", script_processor="", pre_condition="")
         with self.assertRaises(CommandExecutionError):
             api.get("Demo")
+
+    def test_handler_options_cannot_carry_arguments(self):
+        base = dict(name="Demo", path="*.demo", verb="GET", modules="StaticFileModule",
+                    allow_path_info=False, response_buffer_limit=0, require_access="Read",
+                    resource_type="File", type="", script_processor="", pre_condition="")
+        for field, value in [
+            ("script_processor", r"C:\Tools\app.exe --password=canary.exe"),
+            ("script_processor", r"C:\Tools\app.exe -secret canary.dll"),
+            ("script_processor", r"C:\Tools\app.dll|--token canary"),
+            ("path", "*.demo?token=canary"), ("type", "Example, App, Password=canary"),
+            ("pre_condition", "token=canary"), ("modules", "App --token canary"),
+            ("verb", "GET,token=canary"),
+        ]:
+            with self.subTest(field=field):
+                self.run_ps.reset_mock()
+                self.run_ps.return_value = dict(base, **{field: value})
+                with self.assertRaises(SaltInvocationError) as invalid:
+                    api.set_("Demo", test=True, **{field: value})
+                self.assertNotIn("canary", str(invalid.exception))
+                self.run_ps.assert_not_called()
+                for operation in (api.get, lambda n: api.remove(n, test=True)):
+                    with self.assertRaises(CommandExecutionError) as invalid:
+                        operation("Demo")
+                    self.assertNotIn("canary", str(invalid.exception))

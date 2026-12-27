@@ -12,6 +12,8 @@ def __virtual__():
 def present(name, path, request_path, verb, site=None, module_type="FastCgiModule", module=None):
     r"""Use module or name as the FastCGI handler identity.
 
+    Local additions precede inherited mappings. Changes to inherited names fail.
+
     No writes on convergence or preview; pending preview returns result None.
 
     .. code-block:: yaml
@@ -31,7 +33,7 @@ def present(name, path, request_path, verb, site=None, module_type="FastCgiModul
 
 
 def absent(name, module=None, site=None):
-    """Remove only the handler, preserving its shared server endpoint.
+    """Remove only the local handler; inherited removals fail. Endpoints are retained.
 
     No writes on convergence or preview; pending preview returns result None.
 

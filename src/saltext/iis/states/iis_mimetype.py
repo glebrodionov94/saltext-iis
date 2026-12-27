@@ -10,7 +10,7 @@ def __virtual__():
 
 
 def present(name, mime_type, extension=None, site=None):
-    """Map extension (defaults to name) to mime_type.
+    """Map extension (defaults to name) to mime_type; inherited changes fail.
 
     No writes on convergence or preview; pending preview returns result None.
 
@@ -28,7 +28,7 @@ def present(name, mime_type, extension=None, site=None):
 
 
 def absent(name, extension=None, site=None):
-    """Remove the mapping by extension (defaults to name).
+    """Remove a local mapping by extension (defaults to name); inherited removals fail.
 
     No writes on convergence or preview; pending preview returns result None.
 

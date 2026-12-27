@@ -30,3 +30,15 @@ class WorkerTest(unittest.TestCase):
             run.return_value = result
             with self.assertRaises(CommandExecutionError):
                 worker.list_("Web")
+
+    @patch.object(backend, "run", create=True)
+    def test_worker_process_identity_is_unique_and_bounded(self, run):
+        first = {"pid": 101, "apppool": "Web"}
+        second = {"pid": 102, "apppool": "Web"}
+        run.return_value = {"items": [second, first]}
+        self.assertEqual(worker.list_(), [first, second])
+        for invalid in (dict(first, apppool="Other"), first, dict(first, pid=2**32),
+                        dict(second, apppool=" ")):
+            run.return_value = {"items": [first, invalid]}
+            with self.assertRaises(CommandExecutionError):
+                worker.list_()

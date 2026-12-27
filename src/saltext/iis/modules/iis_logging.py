@@ -50,6 +50,8 @@ def set_(
 ):
     """Return planned or verified changes. Truncate size implies MaxSize.
 
+    Only select non-sensitive sources; name checks cannot detect secret values.
+
     CLI Example:
 
     .. code-block:: bash

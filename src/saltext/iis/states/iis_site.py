@@ -12,10 +12,12 @@ def __virtual__():
 def present(
     name, physical_path=None, application_pool=None, enabled_protocols=None,
     preload_enabled=None, service_auto_start_enabled=None, service_auto_start_provider=None,
-    site_id=None, server_auto_start=None, binding=None, site=None,
+    site_id=None, server_auto_start=None, binding=None, site=None, runtime_state=None,
 ):
     """Ensure the site configuration, previewing drift in test mode and skipping matches.
     Specify site to override the state ID. Binding applies only on creation.
+    Optional runtime_state (Started or Stopped) never triggers a restart. Omit it
+    to leave current state unmanaged; server_auto_start controls startup policy.
 
     .. code-block:: yaml
 
@@ -25,6 +27,7 @@ def present(
             - physical_path: C:/Lab
             - binding: {ip: 127.0.0.1, port: 18080}
             - server_auto_start: false
+            - runtime_state: Stopped
     """
     return _backend.state(
         name, __opts__, __salt__["iis_site.set"],
@@ -38,11 +41,13 @@ def present(
         site_id=site_id,
         server_auto_start=server_auto_start,
         binding=binding,
+        runtime_state=runtime_state,
     )
 
 
 def absent(name, site=None):
     """Remove a site and child configuration; preview in test mode, no-op if absent.
+    Unbind certificates before removal. Shared HTTPS ports are refused.
 
     .. code-block:: yaml
 

@@ -24,10 +24,19 @@ class Tests(TestCase):
         self.addCleanup(mock.stop)
         return mock.start()
 
+    def test_fastcgi_rejects_nonportable_options_before_provider(self):
+        self.run_ps.return_value = dict(handler=None, endpoint_setup=False)
+        for preview in (True, False):
+            with self.subTest(preview=preview):
+                with self.assertRaises(SaltInvocationError):
+                    api.set_("Demo", path=r"C:\Tools\demo.exe", request_path="*.demo\u00b2",
+                             verb="GET", test=preview)
+                self.run_ps.assert_not_called()
+
     def test_fastcgi_lifecycle(self):
         desired = dict(name="Demo", path=r"C:\Tools\demo.exe", request_path="*.demo",
                        verb=["POST", "GET"], site="Site")
-        handler = dict(name="Demo", path="*.demo", verb="GET,POST", modules="FastCgiModule",
+        handler = dict(_inherited=False, name="Demo", path="*.demo", verb="GET,POST", modules="FastCgiModule",
                        script_processor=desired["path"], type="", pre_condition="",
                        response_buffer_limit=4194304, allow_path_info=False,
                        require_access="Script", resource_type="Unspecified")
@@ -74,3 +83,13 @@ class Tests(TestCase):
         with self.assertRaises(CommandExecutionError):
             api.remove("Demo")
         self.assertEqual(self.run_ps.call_count, 1)
+
+    def test_module_rejects_handler_options_before_lookup(self):
+        options = dict(name="Demo", path=r"C:\Tools\demo.exe", request_path="*.demo", verb="GET")
+        self.run_ps.return_value = dict(handler=None, endpoint_setup=False)
+        for extra in [dict(request_path="*.demo?password=canary"),
+                      dict(path=r"C:\Tools\demo.exe --password=canary.exe")]:
+            with self.assertRaises(SaltInvocationError) as error:
+                api.set_(test=True, **dict(options, **extra))
+            self.assertNotIn("canary", str(error.exception))
+        self.run_ps.assert_not_called()

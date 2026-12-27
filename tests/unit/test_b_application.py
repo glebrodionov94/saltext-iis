@@ -57,3 +57,18 @@ class Contract(unittest.TestCase):
             self.assertEqual(adapter.call_args.kwargs["name"], "icons")
             state.absent("icons", site="Lab")
             self.assertIs(adapter.call_args.args[2], api.remove)
+
+    def test_application_partial_update_and_path_safety(self):
+        identity = dict(site="Lab", name="/shop")
+        old = dict(identity, physical_path=r"C:\Lab", application_pool="LabPool", preload_enabled=True)
+        self.run_ps.side_effect = [old, old, True, dict(old, preload_enabled=False)]
+        self.assertEqual(api.set_(**identity), {"changes": {}})
+        changed = api.set_(**identity, preload_enabled=False)
+        self.assertEqual(changed["changes"], {"preload_enabled": {"old": True, "new": False}})
+        self.assertEqual(self.run_ps.call_args_list[2].args[1]["values"], {"preload_enabled": False})
+        self.run_ps.side_effect = None
+        self.run_ps.return_value = None
+        for name in ("/%2f", "/shop#part", "/shop\x7f", "/a\u0085b"):
+            with self.subTest(name=name), self.assertRaises(SaltInvocationError):
+                api.remove(name, "Lab")
+        self.assertEqual(self.run_ps.call_count, 4)

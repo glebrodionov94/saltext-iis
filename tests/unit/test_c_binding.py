@@ -7,7 +7,8 @@ from saltext.iis.states import iis_binding as state
 
 
 def snap(*rows, ssl=None):
-    return {"items": list(rows), "ssl": ssl or [], "sites": ["Demo", "Other"]}
+    return {"items": list(rows), "ssl": ssl or [], "certs": [], "shared": False,
+            "supported_flags": 63, "sites": ["Demo", "Other"]}
 
 
 HTTP = dict(site="Demo", protocol="http", binding="*:80:", ssl_flags=0)
@@ -30,6 +31,59 @@ class Binding(TestCase):
             patcher = mock.patch.object(state, key, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_modify_rejects_kelvin_sign_before_backend(self):
+        self.run_ps.return_value = snap(dict(HTTP, binding="*:8080:k.test"))
+        with self.assertRaises(SaltInvocationError):
+            api.modify("Demo", "*:8080:\u212a.test", protocol="http", port=8081, test=True)
+        self.run_ps.assert_not_called()
+
+    def test_stale_registration_after_remove_or_move(self):
+        stale = snap(ssl=[{"port": 443}])
+        moved = snap(dict(TLS, binding="*:8443:web.test"), ssl=stale["ssl"])
+        self.run_ps.side_effect = [snap(TLS), True, stale, snap(TLS), True, moved]
+        with self.assertRaises(CommandExecutionError):
+            api.remove("Demo", protocol="https", host_header="web.test")
+        with self.assertRaises(CommandExecutionError):
+            api.modify("Demo", TLS["binding"], protocol="https", port=8443)
+        self.assertEqual(self.run_ps.call_count, 6)
+
+    def test_absent_https_does_not_hide_orphan(self):
+        self.run_ps.return_value = snap(ssl=[{"port": 443}])
+        with self.assertRaises(CommandExecutionError):
+            api.remove("Demo", protocol="https", host_header="web.test")
+        self.assertEqual(self.run_ps.call_count, 1)
+
+    def test_https_feature_mask(self):
+        options = dict(protocol="https", host_header="Web.test", ssl_flags=53)
+        wanted = dict(TLS, ssl_flags=53)
+        self.run_ps.side_effect = [snap(), snap(), True, snap(wanted), snap(wanted), snap(wanted)]
+        plan = api.create("Demo", test=True, **options)
+        self.assertEqual(plan["changes"]["binding"]["new"], wanted)
+        self.assertEqual(api.create("Demo", **options), plan)
+        self.assertEqual(api.create("Demo", **options), {"changes": {}})
+        with self.assertRaises(CommandExecutionError):
+            api.modify("Demo", TLS["binding"], protocol="https", host_header="", test=True)
+        self.assertEqual(self.run_ps.call_count, 6)
+
+    def test_https_flags_require_installed_enum(self):
+        self.run_ps.return_value = snap()
+        with self.assertRaises(CommandExecutionError):
+            api.create("Demo", protocol="https", ssl_flags=64, test=True)
+        self.assertEqual(self.run_ps.call_count, 1)
+
+    def test_invalid_https_mask(self):
+        for flags, host in ((3, "a.test"), (5, ""), (1, "127.0.0.1"), (True, "a.test"),
+                            (128, ""), (-1, "a.test")):
+            with self.assertRaises(SaltInvocationError):
+                api.create("Demo", protocol="https", ssl_flags=flags, host_header=host)
+        self.run_ps.assert_not_called()
+
+    def test_shared_config_blocks_mutation(self):
+        self.run_ps.return_value = dict(snap(), shared=True)
+        with self.assertRaises(CommandExecutionError):
+            api.create("Demo", test=True)
+        self.assertEqual(self.run_ps.call_count, 1)
 
     def test_inventory(self):
         self.run_ps.return_value = snap(HTTP, TLS)

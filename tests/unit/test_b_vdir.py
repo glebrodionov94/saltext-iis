@@ -38,6 +38,27 @@ class Contract(unittest.TestCase):
         self.assertEqual(api.remove(**identity), {"changes": {}})
         self.assertEqual(self.run_ps.call_count, 11)
 
+    def test_variable_root_payload(self):
+        identity = dict(site="Lab", name="/icons", application="/")
+        for path in ("%SystemDrive%/", "%SystemDrive%\\"):
+            with self.subTest(path=path):
+                row = dict(identity, physical_path="%SYSTEMDRIVE%/")
+                self.run_ps.side_effect = [None, True, row, row]
+                api.set_(**identity, physical_path=path)
+                payload = self.run_ps.call_args_list[-2].args[1]
+                self.assertEqual(payload["values"], {"physical_path": "%SystemDrive%\\"})
+                self.assertEqual(api.set_(**identity, physical_path=path), {"changes": {}})
+
+    def test_variable_root_drift(self):
+        identity = dict(site="Lab", name="/icons", application="/")
+        self.run_ps.return_value = dict(identity, physical_path="%SystemDrive%")
+        for path in ("%SystemDrive%/", "%SystemDrive%\\"):
+            with self.subTest(path=path):
+                preview = api.set_(**identity, physical_path=path, test=True)
+                self.assertEqual(preview["changes"], {
+                    "physical_path": {"old": "%SystemDrive%", "new": "%SystemDrive%\\"}
+                })
+
     def test_guard_and_verify(self):
         for path in ["/", "../api", "//foo", "app/", "app//api", "a?b", ""]:
             with self.subTest(path=path), self.assertRaises(SaltInvocationError):
@@ -57,3 +78,17 @@ class Contract(unittest.TestCase):
             self.assertEqual(adapter.call_args.kwargs["name"], "icons")
             state.absent("icons", site="Lab", application="/shop")
             self.assertIs(adapter.call_args.args[2], api.remove)
+
+    def test_vdir_preserves_omitted_path_and_rejects_ipc(self):
+        identity = dict(site="Lab", name="/images", application="/shop")
+        old = dict(identity, physical_path=r"\\server\media\images", allow_sub_dir_config=True)
+        self.run_ps.side_effect = [old, old, True, dict(old, allow_sub_dir_config=False)]
+        self.assertEqual(api.set_(**identity, physical_path="//server/media/images"), {"changes": {}})
+        api.set_(**identity, allow_sub_dir_config=False)
+        self.assertEqual(self.run_ps.call_args_list[2].args[1]["values"], {"allow_sub_dir_config": False})
+        self.run_ps.side_effect = None
+        self.run_ps.return_value = None
+        for path in (r"\\server\PIPE\name", r"\\server\IPC$", r"\\server\mailslot\name"):
+            with self.subTest(path=path), self.assertRaises(SaltInvocationError):
+                api.test(**identity, physical_path=path)
+        self.assertEqual(self.run_ps.call_count, 4)

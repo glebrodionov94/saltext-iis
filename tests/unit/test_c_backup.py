@@ -6,8 +6,8 @@ from saltext.iis.modules import iis_backup as api
 
 
 ROW = {"name": "Demo-001", "created_utc": "2025-01-01T00:00:00.0000000Z"}
-EMPTY = {"items": []}
-FULL = {"items": [ROW]}
+EMPTY = {"items": [], "safe": True}
+FULL = {"items": [ROW], "safe": True}
 
 
 class Backup(TestCase):
@@ -21,6 +21,20 @@ class Backup(TestCase):
             setattr(self, "run_ps" if attr == "run" else attr, patcher.start())
             self.addCleanup(patcher.stop)
         self.check_test.side_effect = validate
+
+    def test_incomplete_or_colliding_backup_is_not_safe(self):
+        for snapshot in (dict(FULL, safe=False), dict(EMPTY, safe=False)):
+            self.run_ps.return_value = snapshot
+            for operation in (api.create, api.remove):
+                with self.assertRaises(CommandExecutionError):
+                    operation("Demo-001", test=True)
+        self.assertEqual(self.run_ps.call_count, 4)
+
+    def test_confirmed_create_requires_valid_directory(self):
+        self.run_ps.side_effect = [EMPTY, True, dict(FULL, safe=False)]
+        with self.assertRaises(CommandExecutionError):
+            api.create("Demo-001")
+        self.assertEqual(self.run_ps.call_count, 3)
 
     def test_inventory(self):
         self.run_ps.side_effect = [EMPTY, FULL, None, {"items": [{}]}, {"items": [ROW, ROW]}]

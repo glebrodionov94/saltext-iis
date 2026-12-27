@@ -74,3 +74,67 @@ class Resource(TestCase):
             self.call.return_value = response
             with self.assertRaises(CommandExecutionError):
                 mod.get("verbs", "TRACE")
+
+    def test_header_size_limit(self):
+        args = ("headerLimits", "X-Trace")
+        row = {"key": "x-trace", "size_limit": 4096, "local": True}
+        new = dict(row, size_limit=4294967295)
+        self.call.return_value = row
+        self.assertTrue(mod.test(*args, size_limit=4096))
+        plan = mod.set_(*args, size_limit=4294967295, test=True)
+        self.assertEqual(plan, {"changes": {"entry": {"old": row, "new": new}}})
+        self.call.side_effect = [row, True, new, new, new, True, {"absent": True}]
+        self.assertEqual(mod.set_(*args, size_limit=4294967295), plan)
+        self.assertEqual(mod.set_(*args, size_limit=4294967295), {"changes": {}})
+        self.assertEqual(mod.remove(*args)["changes"]["entry"]["old"], new)
+        self.assertEqual(sum("CommitChanges" in a.args[0] for a in self.call.call_args_list), 2)
+
+    def test_header_ownership(self):
+        for collection, key, allowed, size in [
+            ("verbs", "TRACE", True, 1), ("hiddenSegments", "abc", None, 1),
+            ("headerLimits", "Cookie", False, 1), ("headerLimits", "X: 2", None, 1),
+            ("headerLimits", "X", None, None), ("headerLimits", "X", None, True),
+            ("headerLimits", "X", None, -1), ("headerLimits", "X", None, 2**32),
+            ("headerLimits", "X", None, "4"), ("headerLimits", "X", None, 1.0),
+        ]:
+            with self.assertRaises(SaltInvocationError):
+                mod.set_(collection, key, allowed, size_limit=size)
+        self.call.assert_not_called()
+        args = ("headerLimits", "Cookie")
+        row = {"key": "Cookie", "size_limit": 1, "local": False}
+        self.call.return_value = row
+        self.assertEqual(mod.set_(*args, size_limit=1), {"changes": {}})
+        with self.assertRaises(CommandExecutionError):
+            mod.set_(*args, size_limit=0)
+        with self.assertRaises(CommandExecutionError):
+            mod.remove(*args)
+        for bad in [True, -1, 2**32, 1.0, "1", None]:
+            self.call.return_value = dict(row, size_limit=bad)
+            with self.assertRaises(CommandExecutionError):
+                mod.get(*args)
+        self.assertFalse(any("CommitChanges" in a.args[0] for a in self.call.call_args_list))
+
+    def test_header_state_preview(self):
+        self.call.return_value = {"absent": True}
+        with patch.object(state, "__opts__", {"test": True}, create=True), patch.object(
+            state, "__salt__", {"iis_config_collection.set": mod.set_}, create=True
+        ):
+            result = state.present("label", "headerLimits", "Cookie", location="Site", size_limit=0)
+        self.assertIsNone(result["result"])
+        self.assertEqual(result["changes"]["entry"]["new"],
+                         {"key": "Cookie", "size_limit": 0, "local": True})
+        self.assertEqual(self.call.call_count, 1)
+
+    def test_masked_parent_is_not_a_free_key(self):
+        self.call.return_value = {"absent": True, "shadowed": True}
+        args = ("headerLimits", "Cookie")
+        self.assertIsNone(mod.get(*args, location="Site"))
+        self.assertEqual(mod.remove(*args, location="Site"), {"changes": {}})
+        for preview in (True, False):
+            with self.assertRaises(CommandExecutionError):
+                mod.set_(*args, location="Site", size_limit=4096, test=preview)
+        self.assertFalse(any("CommitChanges" in a.args[0] for a in self.call.call_args_list))
+        for bad in [{"absent": True, "shadowed": 1}, {"absent": True, "other": True}]:
+            self.call.return_value = bad
+            with self.assertRaises(CommandExecutionError):
+                mod.get(*args, location="Site")

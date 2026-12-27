@@ -19,12 +19,13 @@ class PoolTest(unittest.TestCase):
         lock.start()
         self.addCleanup(lock.stop)
         self.row = {"name": "Web", "state": "Started", "applications": [],
+                    "is_application_default": False,
                     "settings": {"cpu.limit": 500, "autoStart": True,
                                  "processModel.identityType": "SpecificUser",
                                  "recycling.periodicRestart.schedule": ["12:00:00", "01:00:00"]}}
 
     def test_inventory(self):
-        self.run.side_effect = [self.row, {"items": [self.row]}, None]
+        self.run.side_effect = [self.row, {"items": [self.row]}, {"absent": True}]
         row = pool.get("web")
         self.assertEqual(row["settings"]["cpu"], {"limit": 500})
         self.assertEqual(row["settings"]["recycling"]["periodicRestart"]["schedule"],
@@ -51,8 +52,14 @@ class PoolTest(unittest.TestCase):
         self.assertTrue(pool.test("Web", settings=settings, state="Started"))
         self.assertFalse(pool.test("Web", settings={"autoStart": False}))
         self.assertFalse(pool.test("Web", state="Stopped"))
-        self.run.return_value = None
+        self.run.return_value = {"absent": True}
         self.assertFalse(pool.test("Web"))
+
+    def test_runtime_drift_does_not_hide_missing_setting(self):
+        self.run.return_value = self.row
+        with self.assertRaisesRegex(CommandExecutionError, "requested pool field"):
+            pool.test("Web", settings={"queueLength": 1271}, state="Stopped")
+
     def test_explicit_missing(self):
         self.run.return_value = {"absent": True}
         self.assertIsNone(pool.get("missing"))
@@ -70,7 +77,7 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(self.run.call_args_list[2].args[1]["updates"], {"cpu.limit": 800})
         self.assertEqual(pool.set_("Web", wanted), {"changes": {}})
         self.assertEqual(self.run.call_count, 5)
-        self.run.side_effect = [None, {"committed": True}, after]
+        self.run.side_effect = [{"absent": True}, {"committed": True}, after]
         self.assertEqual(pool.set_("Web", wanted)["changes"]["name"],
                          {"old": None, "new": "Web"})
 
@@ -95,14 +102,14 @@ class PoolTest(unittest.TestCase):
         self.assertTrue(pool.set_("Web", state="Stopped")["changes"])
         self.run.side_effect = [self.row, {"accepted": True}, self.row]
         self.assertTrue(pool.restart("Web")["changes"]["recycle"]["new"])
-        self.run.side_effect = [stopped, None]
+        self.run.side_effect = [stopped, {"absent": True}]
         with self.assertRaises(CommandExecutionError):
             pool.restart("Web")
         with self.assertRaises(CommandExecutionError):
             pool.start("Web")
 
     def test_creation_state_and_failed_runtime(self):
-        self.run.side_effect = [None]
+        self.run.side_effect = [{"absent": True}]
         self.assertEqual(pool.set_("Web", state="Stopped", test=True)["changes"]["state"],
                          {"old": None, "new": "Stopped"})
         self.run.side_effect = [self.row, {"accepted": True}, self.row]
@@ -110,7 +117,8 @@ class PoolTest(unittest.TestCase):
             pool.stop("Web")
     def test_removal_guards_and_verification(self):
         busy = dict(self.row, applications=[{"site": "Web", "path": "/"}])
-        self.run.side_effect = [busy, None, self.row, self.row, {"committed": True}, None]
+        self.run.side_effect = [busy, {"absent": True}, self.row, self.row,
+                                {"committed": True}, {"absent": True}]
         with self.assertRaises(CommandExecutionError):
             pool.remove("Web")
         self.assertEqual(pool.remove("Web"), {"changes": {}})
@@ -126,7 +134,7 @@ class PoolTest(unittest.TestCase):
             state, "__salt__", {"iis_apppool.set": pool.set_, "iis_apppool.remove": pool.remove},
             create=True
         ):
-            self.run.side_effect = [None, self.row, None]
+            self.run.side_effect = [{"absent": True}, self.row, {"absent": True}]
             planned = state.present("create web", pool="Web", settings={"autoStart": True})
             self.assertIsNone(planned["result"])
             self.assertEqual(planned["name"], "create web")
@@ -155,3 +163,111 @@ class PoolTest(unittest.TestCase):
         with self.assertRaises(CommandExecutionError):
             pool.set_("Web", {"cpu": {"limit": 800}}, state="Started")
         self.run.assert_called_once()
+
+    def test_schedule_normalizes_local_times_without_mutating_input(self):
+        self.run.return_value = self.row
+        schedule = ["12:00", "1:00:00", "01:00", ""]
+        settings = {"recycling": {"periodicRestart": {"schedule": schedule}}}
+        self.assertEqual(pool.set_("Web", settings), {"changes": {}})
+        self.assertEqual(schedule, ["12:00", "1:00:00", "01:00", ""])
+        self.run.assert_called_once()
+        for clear in ([], [""], ""):
+            settings["recycling"]["periodicRestart"]["schedule"] = clear
+            self.assertEqual(pool.set_("Web", settings, test=True)["changes"], {
+                "recycling.periodicRestart.schedule": {"old": ["01:00:00", "12:00:00"], "new": []}
+            })
+        self.run.reset_mock()
+        for bad in (["00:00:01"], ["1.00:00:00"], [" "], [False], None, "12:00"):
+            settings["recycling"]["periodicRestart"]["schedule"] = bad
+            with self.assertRaises(SaltInvocationError):
+                pool.set_("Web", settings)
+        self.run.assert_not_called()
+
+    def test_removal_requires_confirmed_unreferenced_pool(self):
+        for preview in (True, False):
+            for marker in (True, None, 0):
+                self.run.reset_mock()
+                self.run.return_value = dict(self.row, is_application_default=marker)
+                with self.assertRaises(CommandExecutionError):
+                    pool.remove("Web", test=preview)
+                self.run.assert_called_once()
+
+    def test_partial_update_guards_unchanged_managed_leaves_only(self):
+        wanted = {"autoStart": True, "cpu": {"limit": 0}}
+        after = dict(self.row, settings={"autoStart": True, "cpu.limit": 0})
+        self.run.side_effect = [self.row, {"committed": True}, after]
+        pool.set_("Web", wanted)
+        payload = self.run.call_args_list[1].args[1]
+        self.assertEqual(payload["updates"], {"cpu.limit": 0})
+        self.assertEqual(payload["expected"], {"autoStart": True, "cpu.limit": 500})
+        self.assertEqual(set(payload["paths"]), set(payload["expected"]))
+
+    def test_runtime_files_partial_update(self):
+        wanted = {"CLRConfigFile": r"C:\Web App\runtime.config", "managedRuntimeLoader": "webengine4.dll"}
+        before = dict(self.row, settings={"CLRConfigFile": "", "managedRuntimeLoader": "webengine4.dll"})
+        after = dict(self.row, settings=wanted)
+        self.run.side_effect = [before, before, {"committed": True}, after, after]
+        plan = pool.set_("Web", wanted, test=True)
+        self.assertEqual(plan["changes"], {"CLRConfigFile": {"old": "", "new": wanted["CLRConfigFile"]}})
+        self.assertEqual(pool.set_("Web", wanted), plan)
+        self.assertEqual(self.run.call_args_list[2].args[1]["updates"],
+                         {"CLRConfigFile": wanted["CLRConfigFile"]})
+        self.assertTrue(pool.test("Web", wanted))
+        self.run.reset_mock()
+        for bad in ({"CLRConfigFile": r"\\server\app.config"}, {"CLRConfigFile": "app.config"},
+                    {"CLRConfigFile": r"C:\..\app.config"}, {"CLRConfigFile": r"C:\a:b.config"},
+                    {"managedRuntimeLoader": "x.dll /args"}, {"managedRuntimeLoader": "..\\a.dll"},
+                    {"managedRuntimeLoader": None}, {"managedRuntimeLoader": ""}):
+            with self.assertRaises(SaltInvocationError):
+                pool.set_("Web", bad)
+        self.run.assert_not_called()
+
+    def test_ambiguous_absence_and_numeric_acknowledgements_fail_closed(self):
+        for missing in (None, {"absent": 1}, {"absent": True, "name": "Other"}):
+            self.run.reset_mock()
+            self.run.return_value = missing
+            with self.assertRaises(CommandExecutionError):
+                pool.set_("Web", test=True)
+            self.run.assert_called_once()
+            self.run.side_effect = [self.row, {"committed": True}, missing]
+            with self.assertRaises(CommandExecutionError):
+                pool.remove("Web")
+            self.run.side_effect = None
+        self.run.side_effect = [self.row, {"committed": 1}, {"absent": True}]
+        with self.assertRaises(CommandExecutionError):
+            pool.remove("Web")
+        self.run.side_effect = [self.row, {"accepted": 1}, self.row]
+        with self.assertRaises(CommandExecutionError):
+            pool.restart("Web")
+
+    def test_flag_membership_uses_dsc_csv_or_list(self):
+        self.run.return_value = dict(self.row, settings={
+            "recycling.logEventOnRecycle": ["Memory", "Time"],
+            "processModel.logEventOnProcessModel": ["IdleTimeout"],
+        })
+        with patch.object(state, "__opts__", {"test": True}, create=True), patch.object(
+            state, "__salt__", {"iis_apppool.set": pool.set_}, create=True
+        ):
+            for flags in ("Memory, Time", ["Time", "Memory"]):
+                desired = {"recycling": {"logEventOnRecycle": flags},
+                           "processModel": {"logEventOnProcessModel": "IdleTimeout"}}
+                result = state.present("Web", settings=desired)
+                self.assertIs(result["result"], True)
+                self.assertEqual(result["changes"], {})
+        self.assertEqual(self.run.call_count, 2)
+        plan = pool.set_("Web", {"recycling": {"logEventOnRecycle": ""}}, test=True)
+        self.assertEqual(plan["changes"]["recycling.logEventOnRecycle"],
+                         {"old": ["Time", "Memory"], "new": []})
+        self.run.reset_mock()
+        for flags in ("Time,,Memory", "Time,Time", ["Memory", "Memory"], " "):
+            with self.assertRaises(SaltInvocationError):
+                pool.set_("Web", {"recycling": {"logEventOnRecycle": flags}})
+        self.run.assert_not_called()
+
+    def test_invalid_provider_collections_cannot_authorize_replacement(self):
+        for field, values in (("recycling.periodicRestart.schedule", ["25:00:00"]),
+                              ("recycling.periodicRestart.schedule", ["01:00:00"] * 2),
+                              ("recycling.logEventOnRecycle", ["Other"])):
+            self.run.return_value = dict(self.row, settings={field: values})
+            with self.assertRaises(CommandExecutionError):
+                pool.get("Web")

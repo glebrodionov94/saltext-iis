@@ -14,7 +14,8 @@ def __virtual__():
 
 def get(name):
     """
-    Return a pool with runtime state, application links and safe settings, or None.
+    Return a pool with runtime state, application links, is_application_default
+    and safe settings, or None when absent.
 
     CLI Example:
 
@@ -23,7 +24,7 @@ def get(name):
         salt '*' iis_apppool.get name=Web
     """
     row = _backend.run(_pool.READ_POOLS, _pool.query(_pool.pool_name(name)))
-    return None if row is None or row == {"absent": True} else _pool.project(row, name)
+    return None if _pool.confirmed(row, "absent") else _pool.project(row, name)
 
 
 def list_():
@@ -55,8 +56,10 @@ def test(name, settings=None, state=None):
     """
     wanted = _pool.desired(settings, state)
     row = get(name)
-    return (row is not None and (state is None or state == row["state"])
-            and not _pool.diff(row["settings"], wanted))
+    if row is None:
+        return False
+    changes = _pool.diff(row["settings"], wanted)
+    return not changes and (state is None or state == row["state"])
 
 
 def set_(name, settings=None, state=None, test=False):
@@ -64,6 +67,8 @@ def set_(name, settings=None, state=None, test=False):
     Create a pool or update specified nested settings and optional Started/Stopped state.
     Return confirmed changes or a read-only plan with test=True. Configuration
     changes can trigger IIS recycling. A runtime failure does not roll back settings.
+    Omit unmanaged fields. Use recycling.periodicRestart.schedule as a list of
+    quoted local times (whole minutes); an empty list clears the schedule.
 
     CLI Example:
 
@@ -80,8 +85,8 @@ def set_(name, settings=None, state=None, test=False):
             raise _CommandExecutionError("Pool runtime is not stable")
         changes = _pool.diff(None if create else row["settings"], wanted)
         if not test and (create or changes):
-            result = _backend.run(_pool.UPSERT, _pool.payload(name, changes, create))
-            if result != {"committed": True}:
+            result = _backend.run(_pool.UPSERT, _pool.payload(name, changes, wanted, create))
+            if not _pool.confirmed(result):
                 raise _CommandExecutionError("IIS did not confirm pool configuration")
             row = get(name)
             if row is None or _pool.diff(row["settings"], wanted):
@@ -111,7 +116,7 @@ def _runtime(name, row, target, test, create=False, recycle=False):
         result = _backend.run(_pool.RUNTIME, {
             "name": name, "before": before, "target": target, "action": action,
         })
-        if result != {"accepted": True}:
+        if not _pool.confirmed(result, "accepted"):
             raise _CommandExecutionError("IIS did not confirm pool action")
         after = get(name)
         if after is None or after["state"] != target:
@@ -170,7 +175,8 @@ def restart(name, test=False):
 def remove(name, test=False):
     """
     Remove an unreferenced pool. Return confirmed changes, an empty change map
-    if absent, or a read-only plan with test=True. Refuse linked applications.
+    if absent, or a read-only plan with test=True. Refuse linked applications
+    and server or site application defaults.
 
     CLI Example:
 
@@ -183,10 +189,10 @@ def remove(name, test=False):
         row = get(name)
         if row is None:
             return {"changes": {}}
-        if row["applications"]:
+        if row["applications"] or row["is_application_default"]:
             raise _CommandExecutionError("IIS applications still reference the pool")
         if not test:
             result = _backend.run(_pool.REMOVE, {"name": name})
-            if result != {"committed": True} or get(name) is not None:
+            if not _pool.confirmed(result) or get(name) is not None:
                 raise _CommandExecutionError("IIS pool removal verification failed")
         return {"changes": {"name": {"old": row["name"], "new": None}}}

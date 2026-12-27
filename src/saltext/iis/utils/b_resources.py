@@ -9,7 +9,7 @@ from saltext.iis.utils import backend
 
 def text(value, field):
     if (not isinstance(value, str) or not value or value != value.strip()
-            or any(ord(char) < 32 for char in value)):
+            or not value.isprintable()):
         raise SaltInvocationError(f"Invalid {field}")
     return value
 
@@ -28,6 +28,25 @@ def directory(value):
             or not ntpath.isabs(path) and not re.match(r"^%[^%]+%\\", path)
             or re.search(r'[*?"<>|:]', path[2:]) or ".." in path.split("\\")):
         raise SaltInvocationError("Specify an absolute Windows directory")
+    parts = path.split("\\")
+    if path.startswith("\\\\"):
+        if parts[3].lower() in ("pipe", "ipc$", "mailslot"):
+            raise SaltInvocationError("UNC paths must refer to a file share")
+        parts = parts[2:]
+    else:
+        parts = parts[1:]
+    for part in parts:
+        stem = part.partition(".")[0].rstrip(" ").upper()
+        if (part.endswith((".", " ")) or "%" in part
+                or re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", stem)):
+            raise SaltInvocationError("Ambiguous or reserved Windows path segment")
+    return _normalize_directory(path)
+
+
+def _normalize_directory(path):
+    # normpath treats an unexpanded drive variable as a relative segment.
+    if re.fullmatch(r"%[A-Za-z0-9_()]+%[\\/]+", path):
+        return path.rstrip("\\/") + "\\"
     return ntpath.normpath(path)
 
 
@@ -47,8 +66,8 @@ def diff(before, values):
     changes = {}
     for key, new in values.items():
         previous = old.get(key)
-        if key == "physical_path" and previous:
-            if ntpath.normcase(ntpath.normpath(previous)) == ntpath.normcase(new):
+        if key in ("physical_path", "log_directory", "trace_log_directory") and previous:
+            if ntpath.normcase(_normalize_directory(previous)) == ntpath.normcase(new):
                 continue
         if previous != new:
             changes[key] = {"old": previous, "new": new}
@@ -60,30 +79,37 @@ def apply(identity, desired, read, script, test):
     backend.check_test(test)
     with backend.locked():
         before = read(**identity)
-        creating = before is None
-        values = desired.copy()
-        if creating:
-            if "physical_path" not in values:
-                raise SaltInvocationError("Creation requires physical_path")
-            if "binding" in values and not values["binding"]:
-                raise SaltInvocationError("Creation requires an explicit HTTP binding")
-        else:
-            values.pop("binding", None)
-            if "site_id" in values and before.get("site_id") != values["site_id"]:
-                raise SaltInvocationError("Cannot reassign an existing site ID")
-        changes = diff(before, values)
-        if changes and not test:
-            payload = dict(identity, create=creating,
-                           values={key: item["new"] for key, item in changes.items()})
-            if backend.run(script, payload) is not True:
-                raise CommandExecutionError("IIS did not acknowledge the configuration change")
-            after = read(**identity)
-            binding = values.pop("binding", None)
-            if after is None or diff(after, values):
-                raise CommandExecutionError("IIS configuration verification failed")
-            if binding and {"protocol": "http", "information": binding} not in after.get("bindings", []):
-                raise CommandExecutionError("Initial HTTP binding verification failed")
+        changes, _ = apply_locked(identity, desired, read, script, test, before)
         return {"changes": changes}
+
+
+def apply_locked(identity, desired, read, script, test, before, **guards):
+    """Use an existing locked snapshot; return the verified row for follow-up actions."""
+    after = before
+    creating = before is None
+    values = desired.copy()
+    if creating:
+        if "physical_path" not in values:
+            raise SaltInvocationError("Creation requires physical_path")
+        if "binding" in values and not values["binding"]:
+            raise SaltInvocationError("Creation requires an explicit HTTP binding")
+    else:
+        values.pop("binding", None)
+        if "site_id" in values and before.get("site_id") != values["site_id"]:
+            raise SaltInvocationError("Cannot reassign an existing site ID")
+    changes = diff(before, values)
+    if changes and not test:
+        payload = dict(identity, create=creating, **guards,
+                       values={key: item["new"] for key, item in changes.items()})
+        if backend.run(script, payload) is not True:
+            raise CommandExecutionError("IIS did not acknowledge the configuration change")
+        after = read(**identity)
+        binding = values.pop("binding", None)
+        if after is None or diff(after, values):
+            raise CommandExecutionError("IIS configuration verification failed")
+        if binding and {"protocol": "http", "information": binding} not in after.get("bindings", []):
+            raise CommandExecutionError("Initial HTTP binding verification failed")
+    return changes, after
 
 
 def protocols(value):

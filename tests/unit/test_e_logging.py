@@ -88,3 +88,11 @@ class Tests(TestCase):
                                         enabled=True, customFields=[])
         self.assertEqual(api.set_(log_custom_fields=[dict(log_field_name="old", ensure="Absent")],
                                   test=True), {"changes": {}})
+
+    def test_logging_reject_sensitive_aliases(self):
+        for name in ("X-API.Key", "HTTP_X_SESSION_ID", "X-Auth", "QUERY_STRING", "UNENCODED_URL",
+                     "X-Client-Credential", "X-Access-Key", "X-Passwd", "HTTP_X_CSRF_TOKEN"):
+            with self.subTest(name=name), self.assertRaises(SaltInvocationError):
+                api.set_(log_custom_fields=[dict(log_field_name="trace", source_type="ServerVariable",
+                                                 source_name=name)], test=True)
+        self.run_ps.assert_not_called()

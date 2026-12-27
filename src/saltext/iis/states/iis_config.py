@@ -10,7 +10,7 @@ def __virtual__():
 
 
 def configured(name, section, attribute, value, location=None):
-    """Manage one effective boolean.
+    """Manage one effective flag or request limit in bytes.
 
     Test mode previews drift. Matching settings succeed without writes.
 
@@ -32,7 +32,7 @@ def configured(name, section, attribute, value, location=None):
 
 
 def batch_configured(name, settings, location=None):
-    """Manage a group of effective booleans.
+    """Manage effective flags and unsigned 32-bit request limits.
 
     Test mode previews drift. Matching settings succeed without writes.
 
@@ -40,7 +40,10 @@ def batch_configured(name, settings, location=None):
 
         example-batch-configured:
           iis_config.batch_configured:
-            - settings: {system.webServer/directoryBrowse: {enabled: false}}
+            - settings:
+                system.webServer/security/requestFiltering:
+                  allowDoubleEscaping: false
+                  requestLimits.maxQueryString: 2048
     """
     return _backend.state(
         name, __opts__, __salt__["iis_config.set_many"],

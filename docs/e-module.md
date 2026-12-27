@@ -18,7 +18,10 @@ demo-fastcgi:
 ```
 
 The handler lives in local ApplicationHost.config at server or site scope.
-The argument-free endpoint is always server-wide. `endpoint_setup` reports
+Site additions follow the same ordering and option restrictions as `iis_handler`:
+local entries precede inherited ones, and request patterns cannot contain queries.
+Server names are read-only at sites, including endpoint repairs and same-name
+overrides. The argument-free endpoint is always server-wide. `endpoint_setup` reports
 its presence. Changing paths or applying `absent` never deletes an endpoint;
 review unused endpoints separately. No arguments, nested locations, environment
 settings, feature installation or binary validation. Install CGI support and

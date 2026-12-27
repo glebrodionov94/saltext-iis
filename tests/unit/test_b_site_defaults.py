@@ -50,3 +50,13 @@ class Contract(unittest.TestCase):
                 self.run_ps.return_value = {"log_format": native}
                 self.assertEqual(api.get()["log_format"], canonical)
                 self.assertTrue(api.test(log_format=canonical))
+
+    def test_only_changed_values_and_windows_paths(self):
+        old = dict(log_format="W3c", log_directory=r"C:\Logs", allow_sub_dir_config=True,
+                   trace_log_directory=r"%SystemDrive%\Trace", default_application_pool="DefaultAppPool")
+        self.run_ps.side_effect = [old, old, True, dict(old, allow_sub_dir_config=False)]
+        self.assertEqual(api.set_(), {"changes": {}})
+        changed = api.set_(log_directory="c:/logs/", trace_log_directory="%systemdrive%/trace",
+                           allow_sub_dir_config=False)
+        self.assertEqual(set(changed["changes"]), {"allow_sub_dir_config"})
+        self.assertEqual(self.run_ps.call_args_list[2].args[1]["values"], {"allow_sub_dir_config": False})

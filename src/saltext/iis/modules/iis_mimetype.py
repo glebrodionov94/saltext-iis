@@ -37,7 +37,7 @@ def test(extension, mime_type, site=None):
 
 
 def set_(extension, mime_type, site=None, test=False):
-    """Return planned or verified mapping changes; omit site for server scope.
+    """Return planned or verified mapping changes; server keys are read-only at sites.
 
     CLI Example:
 
@@ -49,7 +49,7 @@ def set_(extension, mime_type, site=None, test=False):
 
 
 def remove(extension, site=None, test=False):
-    """Return planned or verified removal changes, regardless of current MIME type.
+    """Return planned or verified removal changes, inherited removals fail.
 
     CLI Example:
 

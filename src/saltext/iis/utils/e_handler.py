@@ -18,7 +18,30 @@ _ENUMS = {
     "require_access": ["None", "Read", "Write", "Script", "Execute"],
 }
 
+# Restrict options to ASCII in both engines: Python and .NET disagree on Unicode \w.
+_TOKENS = r"[\w.+-]+(?: *, *[\w.+-]+)*"
+_OPTIONS = {
+    "path": r"[\w.*+~/\-]+",
+    "verb": r"\*|[A-Za-z][A-Za-z0-9_-]*(?: *, *[A-Za-z][A-Za-z0-9_-]*)*",
+    "modules": _TOKENS,
+    "pre_condition": _TOKENS,
+    "type": (r"[\w.+`-]+(?: *, *[\w.-]+(?: [\w.-]+)*"
+             r"(?: *, *(?:Version=[0-9.]+|Culture=[\w-]+|PublicKeyToken=(?:[0-9a-f]{16}|null)))*)?"),
+    "script_processor": (r"(?:[a-z]:|%[a-z0-9_]+%)\\(?!.*\.(?:exe|dll) )"
+                         r"(?:[\w.+()~-]+(?: [\w.+()~-]+)*\\)*[\w.+()~-]+(?: [\w.+()~-]+)*\.(?:exe|dll)"),
+}
+
 FIND = collection.SCOPE + """
+# IsLocallyStored is true even for AppHost entries inherited from the
+# server into a location in the same file. Treat any root collision as
+# inherited, including a possible explicit site override.
+$parentNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+if ($null -ne $p.site) {
+    if ($section.Schema.CollectionSchema.IsMergeAppend -ne $false) { throw 'Unexpected handler order' }
+    foreach ($parent in $config.GetSection($p.section).GetCollection()) {
+        [void]$parentNames.Add($parent['name'])
+    }
+}
 $entry = $null
 foreach ($item in $items) {
     if ([string]::Equals($item['name'], $p.name, [StringComparison]::Ordinal)) {
@@ -26,15 +49,20 @@ foreach ($item in $items) {
         $entry = $item
     }
 }
+if ($p.ensure_present -and $null -eq $entry -and $parentNames.Contains($p.name)) {
+    throw 'Refusing to shadow suppressed handler'
+}
 $row = $null
 if ($null -ne $entry) {
     $row = @{}
+    if ($null -ne $p.site) { $row._inherited = $parentNames.Contains($p.name) }
     foreach ($attribute in $p.attributes.PSObject.Properties) {
         $key = $attribute.Name
         $value = $entry[$attribute.Value]
-        if ($key -eq 'script_processor' -and $value -and
-            $value -notmatch '^(?:[a-z]:|%[a-z0-9_]+%)\\\\[^|"<>?*]+\\.(exe|dll)$') {
-            throw 'Cannot manage processor arguments'
+        $pattern = $p.options.$key
+        if ($pattern -and $value -and ($value -cmatch '[^\\x00-\\x7f]' -or
+            $value -notmatch ('^(?:' + $pattern + ')\\z'))) {
+            throw 'Unsupported handler option'
         }
         if ($key -in @('resource_type','require_access')) {
             $value = $p.enums.$key[[int]$value]
@@ -45,6 +73,7 @@ if ($null -ne $entry) {
 """
 
 UPDATE = """
+if ($parentNames.Contains($p.name)) { throw 'Refusing inherited handler change' }
 if (($null -eq $row) -ne ($null -eq $p.before)) { throw 'Handler changed' }
 if ($null -ne $row) {
     foreach ($key in $row.Keys) {
@@ -69,7 +98,9 @@ if ($p.remove) {
     if ($creating) {
         $index = $items.Count
         foreach ($candidate in $items) {
-            if ($candidate['name'] -ceq 'StaticFile') {
+            # Site handlers merge before the parent block. Inserting in the
+            # middle of that block makes MWA emit clear + copies of every mapping.
+            if ($parentNames.Contains($candidate['name']) -or $candidate['name'] -ceq 'StaticFile') {
                 $index = $items.IndexOf($candidate)
                 break
             }
@@ -86,7 +117,8 @@ $true
 
 def target(name, site):
     return dict(name=collection.text(name, "handler name"), site=collection.scope(site),
-                section="system.webServer/handlers", attributes=_ATTRIBUTES, enums=_ENUMS)
+                section="system.webServer/handlers", attributes=_ATTRIBUTES, enums=_ENUMS,
+                options=_OPTIONS)
 
 
 def verbs(value):
@@ -101,10 +133,14 @@ def verbs(value):
     return ",".join(parts)
 
 
-def processor(value):
-    if not re.fullmatch(r'(?i)(?:[a-z]:|%[a-z0-9_]+%)\\[^|"<>?*]+\.(exe|dll)', collection.text(value, "script_processor")):
-        raise SaltInvocationError("Expected an absolute processor path without arguments")
+def option(key, value):
+    if not re.fullmatch(_OPTIONS[key], collection.text(value, key), re.ASCII | re.IGNORECASE):
+        raise SaltInvocationError(f"Unsupported handler {key}")
     return value
+
+
+def processor(value):
+    return option("script_processor", value)
 
 
 def settings(name, path, verb, type_, modules, script_processor, pre_condition,
@@ -127,17 +163,19 @@ def settings(name, path, verb, type_, modules, script_processor, pre_condition,
         elif key in _ENUMS:
             if value not in _ENUMS[key]:
                 raise SaltInvocationError(f"Invalid {key}")
-        elif key == "script_processor" and value != "":
-            processor(value)
         elif value != "" or key not in ("type", "pre_condition", "script_processor"):
-            collection.text(value, key)
+            option(key, value)
         result[key] = value
     return result
 
 
 def validate(row, payload):
+    fields = set(_ATTRIBUTES)
+    if payload["site"] is not None:
+        fields.add("_inherited")
     if row is not None and not (
-        isinstance(row, dict) and row.keys() == _ATTRIBUTES.keys() and row["name"] == payload["name"]
+        isinstance(row, dict) and row.keys() == fields and row["name"] == payload["name"]
+        and isinstance(row.get("_inherited", False), bool)
         and isinstance(row["allow_path_info"], bool)
         and type(row["response_buffer_limit"]) is int
         and 0 <= row["response_buffer_limit"] <= 4294967295
@@ -147,6 +185,10 @@ def validate(row, payload):
         ))
     ):
         raise CommandExecutionError("Unexpected IIS handler")
+    if row is not None:
+        for key, pattern in _OPTIONS.items():
+            if row[key] and not re.fullmatch(pattern, row[key], re.ASCII | re.IGNORECASE):
+                raise CommandExecutionError("Unsupported IIS handler option")
     return row
 
 
@@ -155,17 +197,32 @@ def read(payload):
     return validate(row, payload)
 
 
+def project(row):
+    return None if row is None else {key: row[key] for key in _ATTRIBUTES}
+
+
+def local_changes(row, changes):
+    if changes and row and row.get("_inherited"):
+        raise CommandExecutionError("Cannot change an inherited or shadowed IIS handler")
+    return changes
+
+
 def plan(row, desired):
     if row is None and desired is not None and not {"path", "verb"} <= desired.keys():
         raise SaltInvocationError("New handlers require path and verb")
-    return collection.diff(row, desired, ("script_processor",))
+    return collection.diff(project(row), desired, ("script_processor",))
 
 
 def apply(payload, desired, test):
+    payload = dict(payload, ensure_present=desired is not None)
+
     def write(before, changes):
         values = {k: v["new"] for k, v in changes.items()}
         return backend.run(FIND + UPDATE + COMMIT, dict(
             payload, before=before, values=values, remove=desired is None,
         ))
 
-    return collection.reconcile(test, lambda: read(payload), lambda row: plan(row, desired), write)
+    def checked_plan(row):
+        return local_changes(row, plan(row, desired))
+
+    return collection.reconcile(test, lambda: read(payload), checked_plan, write)

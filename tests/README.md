@@ -2,7 +2,10 @@
 
 Run these commands from outside the source tree against an isolated wheel installation. Use Salt's bundled Python and an absolute lab configuration path. The private config uses `id: iis-wheel-test`, `file_client: local`, no winrepo remotes, and paths under `LAB` for root, caches, PKI, logs, socket, extension_modules, files and pillar. Do not reuse a service config.
 
+The mapped MWA tests require IIS. Set `SALTEXT_IIS_MAPPED=1` for the test process on Windows; otherwise these cases are skipped. They use a temporary configuration, not the live one.
+
 ```powershell
+$env:SALTEXT_IIS_MAPPED = "1"
 & $py -m unittest discover -s "$repo/tests/unit"
 & $py "$repo/tests/functional/check_loaders.py" "$lab/conf/minion" $site "$repo/docs/api.md"
 & $py -m unittest discover -s "$repo/tests/integration" -p test_transport.py

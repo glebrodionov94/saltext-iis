@@ -60,3 +60,24 @@ class DefaultsTest(unittest.TestCase):
             wanted = {"managedRuntimeVersion": ""}
             self.assertIsNone(state.configured("defaults", wanted)["result"])
             self.assertTrue(state.configured("defaults", wanted)["result"])
+
+    def test_default_schedule_update_preserves_omitted_fields(self):
+        key = "recycling.periodicRestart.schedule"
+        before = {key: ["01:00:00"], "managedRuntimeVersion": "", "autoStart": False}
+        after = dict(before, **{key: []})
+        self.run.side_effect = [before, before, {"committed": True}, after, after]
+        desired = {"managedRuntimeVersion": "", "recycling": {"periodicRestart": {"schedule": [""]}}}
+        plan = defaults.set_(desired, test=True)
+        self.assertEqual(plan, {"changes": {key: {"old": ["01:00:00"], "new": []}}})
+        self.assertEqual(defaults.set_(desired), plan)
+        request = self.run.call_args_list[2].args[1]
+        self.assertEqual(request["updates"], {key: []})
+        self.assertEqual(request["expected"], {key: ["01:00:00"], "managedRuntimeVersion": ""})
+        self.assertEqual(defaults.set_(desired), {"changes": {}})
+        self.assertEqual(self.run.call_count, 5)
+
+    def test_default_numeric_acknowledgement_is_not_success(self):
+        self.run.side_effect = [self.before, {"committed": 1}, self.after]
+        with self.assertRaises(CommandExecutionError):
+            defaults.set_({"managedRuntimeVersion": ""})
+        self.assertEqual(self.run.call_count, 2)

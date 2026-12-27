@@ -16,6 +16,7 @@ serve-webp:
 Compared with WebAdministrationDsc IisMimeTypeMapping (6fe14c3a), `site`
 selects an existing site location in local ApplicationHost.config; omit for server
 scope. Arbitrary ConfigurationPath, remote computers, web.config, application
-paths, catch-all extensions and parameterized types are not supported. Changing
-site inheritance may leave a remove directive. No MIME sniffing or role install.
+paths, catch-all extensions and parameterized types are not supported. At a site, server extensions
+are read-only even when overridden locally: a matching type is a no-op, but
+changes, removals and shadow creation fail. No MIME sniffing or role install.
 Salt win_iis (e25996f4) offers generic configuration rather than this resource.

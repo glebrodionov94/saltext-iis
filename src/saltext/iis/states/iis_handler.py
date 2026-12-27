@@ -16,6 +16,8 @@ def present(
 ):
     """Use handler or name; new entries require path and verb.
 
+    Local additions precede inherited handlers. Inherited changes fail.
+
     No writes on convergence or preview; pending preview returns result None.
 
     .. code-block:: yaml
@@ -38,7 +40,7 @@ def present(
 
 
 def absent(name, handler=None, site=None):
-    """Remove handler (defaults to name) from this scope.
+    """Remove a local handler (defaults to name); inherited removals fail.
 
     No writes on convergence or preview; pending preview returns result None.
 

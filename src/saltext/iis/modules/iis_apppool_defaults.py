@@ -56,7 +56,7 @@ def set_(settings, test=False):
     with _backend.locked():
         changes = _pool.diff(get(), wanted)
         if changes and not test:
-            result = _backend.run(_defaults.WRITE, _pool.payload(None, changes))
-            if result != {"committed": True} or _pool.diff(get(), wanted):
+            result = _backend.run(_defaults.WRITE, _pool.payload(None, changes, wanted))
+            if not _pool.confirmed(result) or _pool.diff(get(), wanted):
                 raise _CommandExecutionError("IIS pool defaults verification failed")
         return {"changes": changes}

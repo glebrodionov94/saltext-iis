@@ -59,6 +59,7 @@ def main(root, cli):
         actual = call("iis_apppool.get", name)
         if target == "present":
             require(actual["settings"]["queueLength"] == 1271, "Failed readback")
+            require(actual["settings"]["autoStart"] is False, "Failed autoStart readback")
         else:
             require(actual is None, "Pool was not removed")
         stage(True, False)

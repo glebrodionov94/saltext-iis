@@ -1,5 +1,6 @@
 """Match IIS HTTPS bindings to HTTP.sys certificate registrations."""
 
+import ipaddress
 import re
 import uuid
 
@@ -8,6 +9,15 @@ from saltext.iis.utils import c_binding
 
 _NAMESPACE = uuid.UUID("ddb16146-33de-430c-aa08-1225bbbc16b2")
 _STORES = {"my": "My", "webhosting": "WebHosting"}
+# IIS binding bit -> HTTP_SERVICE_CONFIG_SSL_FLAG_* in Windows SDK http.h,
+# netsh http add sslcert option. The two masks are NOT interchangeable.
+_TLS = {
+    4: (0x10, "disablehttp2"),
+    8: (0x80, "disableocspstapling"),
+    16: (0x20, "disablequic"),
+    32: (0x40, "disabletls13"),
+    64: (0x400, "disablelegacytls"),
+}
 
 
 def identity(row):
@@ -19,12 +29,12 @@ def identity(row):
 
 def matches(row, reg):
     ip, port, host = c_binding.parts(row["binding"])
-    if reg["port"] != port:
+    if reg["port"] != port or row["ssl_flags"] & ~c_binding.SUPPORTED:
         return False
-    if row["ssl_flags"] == 1:
+    if row["ssl_flags"] & c_binding.SNI:
         return bool(host) and reg["host_name"].lower() == host
-    return (row["ssl_flags"] == 0 and not reg["host_name"]
-            and reg["ip"].lower() == ("0.0.0.0" if ip == "*" else ip))
+    return (reg["host_name"] == "" and isinstance(reg["ip"], str)
+            and str(ipaddress.ip_address(reg["ip"])) == ("0.0.0.0" if ip == "*" else ip))
 
 
 def describe(row, reg):
@@ -37,7 +47,7 @@ def describe(row, reg):
 
 
 def inventory(site):
-    data = c_binding.observe(site, True)
+    data = c_binding.observe(site, True, read_only=True)
     try:
         return [describe(row, reg) for row in data["items"] if row["protocol"] == "https"
                 and (site is None or site.lower() == row["site"].lower())
@@ -46,6 +56,16 @@ def inventory(site):
         raise CommandExecutionError("Malformed certificate inventory") from None
 
 CHECK = r"""
+$options = @($p.options)
+if ($options.Count) {
+    $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+    $help = (& $netsh http add sslcert /?) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw 'HTTP.sys capabilities unavailable' }
+    foreach ($option in $options) {
+        $optionName = $option.Split('=')[0]
+        if ($help -notmatch ('\b' + $optionName + '\s*=')) { throw 'Unsupported HTTP.sys option' }
+    }
+}
 $cert = Get-Item -LiteralPath ('Cert:\LocalMachine\' + $p.store + '\' + $p.thumbprint)
 $valid = ($cert.HasPrivateKey -and $cert.Thumbprint -eq $p.thumbprint -and
           $cert.NotBefore -le [datetime]::Now -and $cert.NotAfter -gt [datetime]::Now)
@@ -61,14 +81,16 @@ def certificate(thumbprint, store):
 
 
 def inspect_endpoint(selector):
-    data = c_binding.observe(selector["site"], True)
+    address, number, name = selector["binding"].rsplit(":", 2)
+    target = {"target_port": int(number), "listener": name or address}
+    data = c_binding.observe(selector["site"], True, **target)
     row = c_binding.locate(data, selector)
-    if not row or row["ssl_flags"] not in (0, 1):
+    if not row:
         raise CommandExecutionError("A regular HTTPS or SNI binding is required")
     ip, port, host = c_binding.parts(row["binding"])
-    if row["ssl_flags"]:
-        if not host:
-            raise CommandExecutionError("Missing SNI host")
+    c_binding.require_flags(data, row)
+    policy = [option for bit, option in _TLS.items() if row["ssl_flags"] & bit]
+    if row["ssl_flags"] & c_binding.SNI:
         key = f"hostnameport={host}:{port}"
     else:
         if ip == "*":
@@ -82,10 +104,14 @@ def inspect_endpoint(selector):
         try:
             if len(regs) != 1 or not matches(row, regs[0]):
                 raise CommandExecutionError("Shared or conflicting HTTP.sys registration")
+            native = regs[0]["default_flags"]
+            if type(native) is not int or native != sum(value for value, _ in policy):
+                raise CommandExecutionError("HTTP.sys policy differs from IIS binding flags")
             current = describe(row, regs[0])
             if not current["managed"]:
                 raise CommandExecutionError("Refusing a foreign HTTP.sys registration")
         except (ValueError, KeyError, TypeError, AttributeError):
             raise CommandExecutionError("Cannot establish HTTP.sys ownership") from None
-    payload = {"site": row["site"], "key": key, "app_id": identity(row), "tls": True, "before": data}
+    payload = {"site": row["site"], "key": key, "app_id": identity(row), "tls": True,
+               "before": data, "options": [name + "=enable" for _, name in policy], **target}
     return row, current, payload

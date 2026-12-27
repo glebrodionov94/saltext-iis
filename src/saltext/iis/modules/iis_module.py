@@ -40,6 +40,8 @@ def test(name, path, request_path, verb, site=None, module_type="FastCgiModule")
 def set_(name, path, request_path, verb, site=None, module_type="FastCgiModule", test=False):
     r"""Return planned or verified changes. Path must not include arguments.
 
+    Inherited handlers are read-only, including endpoint repairs.
+
     CLI Example:
 
     .. code-block:: bash
@@ -53,6 +55,8 @@ def set_(name, path, request_path, verb, site=None, module_type="FastCgiModule",
 
 def remove(name, site=None, test=False):
     r"""Return handler removal changes only. Shared endpoints are retained.
+
+    Removal of inherited mappings is refused.
 
     CLI Example:
 

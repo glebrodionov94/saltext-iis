@@ -9,7 +9,7 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def present(name, collection, key, allowed=None, location=None):
+def present(name, collection, key, allowed=None, location=None, size_limit=None):
     """Ensure an entry without replacing inherited rows.
 
     Test mode previews drift. Matching settings succeed without writes.
@@ -18,9 +18,9 @@ def present(name, collection, key, allowed=None, location=None):
 
         example-present:
           iis_config_collection.present:
-            - collection: verbs
-            - key: TRACE
-            - allowed: false
+            - collection: headerLimits
+            - key: Cookie
+            - size_limit: 8192
     """
     return _backend.state(
         name, __opts__, __salt__["iis_config_collection.set"],
@@ -28,6 +28,7 @@ def present(name, collection, key, allowed=None, location=None):
         key=key,
         allowed=allowed,
         location=location,
+        **({"size_limit": size_limit} if size_limit is not None else {}),
     )
 
 

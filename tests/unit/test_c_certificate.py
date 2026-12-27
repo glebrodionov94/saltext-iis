@@ -9,11 +9,13 @@ from saltext.iis.states import iis_certificate as state
 TLS = dict(site="Demo", protocol="https", binding="*:443:", ssl_flags=0)
 HASH = "01" * 20
 REG = dict(port=443, ip="0.0.0.0", host_name="", thumbprint=HASH, store="MY",
-           app_id="4dc3e181-e14b-4a21-b022-59fc669b0914")
+           default_flags=0, app_id="4dc3e181-e14b-4a21-b022-59fc669b0914")
 
 
 def snap(*ssl, endpoints=None):
-    return {"items": [TLS] if endpoints is None else endpoints, "ssl": list(ssl), "sites": ["Demo", "Other"]}
+    certs = [{k: r[k] for k in ("port", "thumbprint", "store")} for r in ssl]
+    return {"items": [TLS] if endpoints is None else endpoints, "ssl": list(ssl),
+            "certs": certs, "shared": False, "supported_flags": 63, "sites": ["Demo", "Other"], "exclusive": True}
 
 
 class Certificate(TestCase):
@@ -32,6 +34,73 @@ class Certificate(TestCase):
             patcher = mock.patch.object(state, key, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_refuse_shared_http_sys_even_with_our_app_id(self):
+        from saltext.iis.utils import c_certificate
+        owned = dict(REG, app_id=c_certificate.identity(TLS))
+        for inventory in (dict(snap(owned), exclusive=False), dict(snap(owned), exclusive=None)):
+            self.run_ps.return_value = inventory
+            with self.assertRaises(CommandExecutionError):
+                api.unbind("Demo", HASH, test=True)
+            with self.assertRaises(CommandExecutionError):
+                api.unbind("Demo", HASH)
+        self.assertEqual(self.run_ps.call_count, 4)
+        self.assertTrue(all("before" not in call.args[1] for call in self.run_ps.call_args_list))
+
+    def test_refuse_reserved_port_on_bind(self):
+        self.run_ps.side_effect = [dict(snap(), exclusive=False), True]
+        with self.assertRaises(CommandExecutionError):
+            api.bind("Demo", HASH, test=True)
+        self.assertEqual(self.run_ps.call_count, 1)
+
+    def test_refuse_divergent_mwa_registration(self):
+        from saltext.iis.utils import c_certificate
+        owned = dict(REG, app_id=c_certificate.identity(TLS))
+        for inventory in (dict(snap(owned), certs=[]), dict(snap(), certs=snap(owned)["certs"]),
+                          dict(snap(owned), certs=snap(dict(owned, thumbprint="F" * 40))["certs"])):
+            self.run_ps.return_value = inventory
+            with self.assertRaises(CommandExecutionError):
+                api.unbind("Demo", HASH, test=True)
+        self.assertEqual(self.run_ps.call_count, 3)
+
+    def test_inventory_keys_use_sni_bit_not_complete_mask(self):
+        sni = dict(TLS, binding="*:443:web.test", ssl_flags=5)
+        ip = dict(TLS, binding="[::1]:443:", ssl_flags=16)
+        ccs = dict(TLS, binding="*:443:web.test", ssl_flags=3)
+        self.run_ps.return_value = snap(dict(REG, host_name="WEB.test"),
+                                        dict(REG, ip="0:0:0:0:0:0:0:1"), endpoints=[sni, ip, ccs])
+        self.assertEqual([row["binding"] for row in api.list_()], [sni["binding"], ip["binding"]])
+
+    def test_refuse_removal_after_native_tls_policy_changed(self):
+        from saltext.iis.utils import c_certificate
+        self.run_ps.return_value = snap(dict(REG, app_id=c_certificate.identity(TLS), default_flags=16))
+        with self.assertRaises(CommandExecutionError):
+            api.unbind("Demo", HASH, test=True)
+        self.assertEqual(self.run_ps.call_count, 1)
+
+    def test_sni_extended_certificate_registration(self):
+        from saltext.iis.utils import c_certificate
+        row = dict(TLS, binding="*:443:web.test", ssl_flags=61)
+        reg = dict(REG, host_name="web.test", default_flags=240, app_id=c_certificate.identity(row))
+        empty = snap(endpoints=[row])
+        full = snap(reg, endpoints=[row])
+        self.run_ps.side_effect = [empty, True, empty, True, True, full, full, True, full, True, empty]
+        plan = api.bind("Demo", HASH, host_header="web.test", test=True)
+        self.assertEqual(api.bind("Demo", HASH, host_header="web.test"), plan)
+        script, payload = self.run_ps.call_args_list[4].args
+        self.assertEqual(payload["key"], "hostnameport=web.test:443")
+        self.assertCountEqual(payload["options"], ["disablehttp2=enable", "disablequic=enable",
+                                                   "disabletls13=enable", "disableocspstapling=enable"])
+        self.assertIn("@options", script)
+        self.assertEqual(api.bind("Demo", HASH, host_header="web.test"), {"changes": {}})
+        self.assertTrue(api.unbind("Demo", HASH, host_header="web.test")["changes"])
+        self.assertEqual(self.run_ps.call_count, 11)
+
+    def test_shared_config_blocks_mutation(self):
+        self.run_ps.side_effect = [dict(snap(), shared=True), True]
+        with self.assertRaises(CommandExecutionError):
+            api.bind("Demo", HASH, test=True)
+        self.assertEqual(self.run_ps.call_count, 1)
 
     def test_inventory(self):
         self.run_ps.side_effect = [snap(), snap(REG), snap(dict(REG, host_name="other.test"))]

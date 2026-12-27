@@ -11,7 +11,7 @@ _FIELDS = {
     "Sites": {
         "serverAutoStart": bool,
         "limits.maxConnections": range(0, 2**32),
-        "limits.maxBandwidth": range(0, 2**32),
+        "limits.maxBandwidth": range(1024, 2**32),
     },
     "AppPools": {
         "autoStart": bool,
@@ -20,7 +20,7 @@ _FIELDS = {
         "startMode": ("AlwaysRunning", "OnDemand"),
         "managedRuntimeVersion": ("", "v2.0", "v4.0"),
         "queueLength": range(10, 65536),
-        "processModel.maxProcesses": range(0, 2**32),
+        "processModel.maxProcesses": range(0, 2**31),
         "processModel.loadUserProfile": bool,
         "processModel.pingingEnabled": bool,
     },

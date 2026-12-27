@@ -9,15 +9,21 @@ from saltext.iis.utils import backend
 
 # Restrict selection before accessing any IIS attributes, even for inventory.
 FIELDS = {
-    "system.webServer/directoryBrowse": ("enabled",),
-    "system.webServer/defaultDocument": ("enabled",),
-    "system.webServer/urlCompression": ("doStaticCompression", "doDynamicCompression", "dynamicCompressionBeforeCache"),
-    "system.webServer/security/requestFiltering": ("allowDoubleEscaping", "allowHighBitCharacters"),
-    "system.webServer/security/authentication/anonymousAuthentication": ("enabled",),
-    "system.webServer/security/authentication/basicAuthentication": ("enabled",),
-    "system.webServer/security/authentication/windowsAuthentication": ("enabled", "useKernelMode"),
-    "system.webServer/httpProtocol": ("allowKeepAlive",),
-    "system.webServer/httpErrors": ("allowAbsolutePathsWhenDelegated",),
+    "system.webServer/directoryBrowse": {"enabled": bool},
+    "system.webServer/defaultDocument": {"enabled": bool},
+    "system.webServer/urlCompression": {"doStaticCompression": bool, "doDynamicCompression": bool, "dynamicCompressionBeforeCache": bool},
+    "system.webServer/security/requestFiltering": {
+        "allowDoubleEscaping": bool,
+        "allowHighBitCharacters": bool,
+        "requestLimits.maxAllowedContentLength": int,
+        "requestLimits.maxUrl": int,
+        "requestLimits.maxQueryString": int,
+    },
+    "system.webServer/security/authentication/anonymousAuthentication": {"enabled": bool},
+    "system.webServer/security/authentication/basicAuthentication": {"enabled": bool},
+    "system.webServer/security/authentication/windowsAuthentication": {"enabled": bool, "useKernelMode": bool},
+    "system.webServer/httpProtocol": {"allowKeepAlive": bool},
+    "system.webServer/httpErrors": {"allowAbsolutePathsWhenDelegated": bool},
 }
 
 SECTION = r"""
@@ -37,14 +43,27 @@ function Resolve-Section([string]$section) {
 }
 """
 
-_READ = SECTION + r"""
+_ATTRIBUTES = SECTION + r"""
+function Resolve-Attribute($section, [string]$key) {
+    $element = $section
+    $parts = $key.Split('.')
+    if ($parts.Length -eq 2) { $element = $section.GetChildElement($parts[0]) }
+    $attr = $element.GetAttribute($parts[-1])
+    if ($null -eq $attr -or $attr.IsProtected -or $attr.Schema.IsEncrypted) { throw 'Unsupported field' }
+    if ($parts.Length -eq 2) {
+        if ($attr.Schema.Type -ne 'uint') { throw 'Unexpected limit type' }
+    } elseif ($attr.Value -isnot [bool]) { throw 'Unexpected flag type' }
+    return $attr
+}
+"""
+
+_READ = _ATTRIBUTES + r"""
 $result = @{}
 foreach ($group in $p.fields.PSObject.Properties) {
     $section = Resolve-Section $group.Name
     $values = @{}
     foreach ($key in $group.Value) {
-        $attr = $section.GetAttribute($key)
-        if ($null -eq $attr -or $attr.IsProtected -or $attr.Schema.IsEncrypted) { throw 'Unsupported field' }
+        $attr = Resolve-Attribute $section $key
         $values[$key] = $attr.Value
     }
     $result[$group.Name] = $values
@@ -52,13 +71,13 @@ foreach ($group in $p.fields.PSObject.Properties) {
 $result
 """
 
-_WRITE = SECTION + r"""
+_WRITE = _ATTRIBUTES + r"""
 foreach ($change in $p.changes) {
     $section = Resolve-Section $change.section
-    $attr = $section.GetAttribute($change.key)
-    if ($section.IsLocked -or $attr.IsProtected -or $attr.Schema.IsEncrypted -or
-        $attr.Value -isnot [bool] -or $attr.Value -ne $change.old) { throw 'Cannot change field' }
-    $attr.Value = $change.new
+    $attr = Resolve-Attribute $section $change.key
+    if ($section.IsLocked -or $attr.Value -ne $change.old) { throw 'Cannot change field' }
+    if ($attr.Schema.Type -eq 'uint') { $attr.Value = [long][uint32]$change.new }
+    else { $attr.Value = $change.new }
 }
 $sm.CommitChanges()
 $true
@@ -75,9 +94,15 @@ def location_path(location):
 
 
 def field(section, attribute):
-    if not isinstance(section, str) or attribute not in FIELDS.get(section, ()):
+    if (not isinstance(section, str) or not isinstance(attribute, str)
+            or attribute not in FIELDS.get(section, {})):
         raise SaltInvocationError("Unsupported section or attribute")
     return section
+
+
+def _valid(section, key, value):
+    kind = FIELDS[section][key]
+    return type(value) is kind and (kind is bool or 0 <= value < 2**32)
 
 
 def validate(settings, write):
@@ -89,8 +114,8 @@ def validate(settings, write):
             raise SaltInvocationError("Expected non-empty attribute mapping for set or list for get")
         for key in items:
             field(section, key)
-            if write and type(items[key]) is not bool:
-                raise SaltInvocationError("Expected a boolean setting")
+            if write and not _valid(section, key, items[key]):
+                raise SaltInvocationError("Expected a boolean flag or unsigned 32-bit request limit")
         if len(set(items)) != len(items):
             raise SaltInvocationError("Duplicate attributes")
         fields[section] = list(items)
@@ -101,7 +126,8 @@ def read(fields, location):
     data = backend.run(_READ, {"fields": fields, "location": location_path(location)})
     if not isinstance(data, dict) or data.keys() != fields.keys() or any(
         not isinstance(data[k], dict) or data[k].keys() != set(keys)
-        or any(type(v) is not bool for v in data[k].values()) for k, keys in fields.items()
+        or any(not _valid(k, key, data[k][key]) for key in keys)
+        for k, keys in fields.items()
     ):
         raise CommandExecutionError("Unexpected IIS configuration response")
     return data

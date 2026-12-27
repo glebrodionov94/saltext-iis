@@ -8,7 +8,9 @@ salt '*' iis_worker.list apppool=Web
 Returns a list of `{pid, apppool}` records ordered by numeric process ID.
 The optional `apppool` filter uses exact, case-insensitive names. Idle and
 absent pools both yield `[]`; use `iis_apppool.get` to check existence.
-No command lines, requests, credentials, or process control. Workers can
+Duplicate PIDs, malformed process identities and out-of-scope responses fail
+rather than implying an idle pool. No command lines, requests, credentials,
+or process control. Workers can
 change after enumeration; no declarative state is provided.
 
 Compared with `win_iis.list_worker_processes` at

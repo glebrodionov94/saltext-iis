@@ -55,7 +55,8 @@ _FLAGS = {
     ),
 }
 _SCHEDULE = "recycling.periodicRestart.schedule"
-_PATHS = (*_BOOL, *_NUMBERS, *_DURATIONS, *_CHOICES, *_FLAGS, _SCHEDULE)
+_PATHS = (*_BOOL, *_NUMBERS, *_DURATIONS, *_CHOICES, *_FLAGS, _SCHEDULE,
+          "CLRConfigFile", "managedRuntimeLoader")
 
 
 def pool_name(name):
@@ -83,6 +84,8 @@ function Read-PoolSettings($pool) {
             })
             continue
         }
+        # GetAttribute throws for fields introduced in a later IIS schema.
+        if ($key -notin $node.Schema.AttributeSchemas.Name) { continue }
         $attr = $node.GetAttribute($key)
         $value = $attr.Value
         switch ($attr.Schema.Type) {
@@ -104,17 +107,24 @@ function Read-PoolSettings($pool) {
 }
 """
 
-READ_POOLS = READ_SETTINGS + r"""
+_REFERENCES = r"""
 $links = @{}
+$defaults = @{}
+$defaults[$sm.ApplicationDefaults.ApplicationPoolName] = $true
 foreach ($site in $sm.Sites) {
+    $defaults[$site.ApplicationDefaults.ApplicationPoolName] = $true
     foreach ($app in $site.Applications) {
         $links[$app.ApplicationPoolName] += @(@{site=$site.Name; path=$app.Path})
     }
 }
+"""
+
+READ_POOLS = READ_SETTINGS + _REFERENCES + r"""
 function Read-Pool($pool) {
     $apps = @()
     if ($links.ContainsKey($pool.Name)) { $apps = $links[$pool.Name] }
     return @{name=$pool.Name; state=$pool.State.ToString(); applications=$apps;
+             is_application_default=$defaults.ContainsKey($pool.Name);
              settings=(Read-PoolSettings $pool)}
 }
 if ($null -eq $p.name) {
@@ -143,12 +153,24 @@ def nested(settings):
             valid = type(value) is bool
         elif key == _SCHEDULE or key in _FLAGS:
             valid = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if valid:
+                try:
+                    canonical = _normalize(key, value)
+                except SaltInvocationError:
+                    raise CommandExecutionError("Unexpected IIS pool collection") from None
+                valid = sorted(value) == sorted(canonical)
+                value = canonical
         else:
             valid = isinstance(value, str)
         if not valid:
             raise CommandExecutionError("Unexpected IIS pool attribute type")
-        node[leaf] = sorted(value) if key == _SCHEDULE else value
+        node[leaf] = value
     return result
+
+
+def confirmed(result, marker="committed"):
+    """Only a single explicit boolean marker is a positive provider response."""
+    return isinstance(result, dict) and len(result) == 1 and result.get(marker) is True
 
 
 def project(row, name=None):
@@ -156,6 +178,7 @@ def project(row, name=None):
     if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
             or (name is not None and row["name"].casefold() != name.casefold())
             or row.get("state") not in ("Starting", "Started", "Stopping", "Stopped", "Unknown")
+            or type(row.get("is_application_default")) is not bool
             or not isinstance(row.get("applications"), list)):
         raise CommandExecutionError("Unexpected IIS pool inventory")
     apps = []
@@ -164,6 +187,7 @@ def project(row, name=None):
             raise CommandExecutionError("Unexpected IIS application reference")
         apps.append({"site": app["site"], "path": app["path"]})
     return {"name": row["name"], "state": row["state"], "applications": apps,
+            "is_application_default": row["is_application_default"],
             "settings": nested(row.get("settings"))}
 
 
@@ -187,6 +211,15 @@ def _duration(value, bounds):
 
 
 def _normalize(key, value):
+    if key == "CLRConfigFile" and isinstance(value, str):
+        if value == "":
+            return value
+        if (re.fullmatch(r'[A-Za-z]:\\[^/:*?"<>|%\x00-\x1f]+\.config', value, re.I)
+                and all(part and not part.endswith((".", " ")) for part in value[3:].split("\\"))):
+            return value
+    if (key == "managedRuntimeLoader" and isinstance(value, str)
+            and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.[dD][lL][lL]", value)):
+        return value
     if key in _BOOL and type(value) is bool:
         return value
     if key in _NUMBERS and type(value) is int:
@@ -197,13 +230,26 @@ def _normalize(key, value):
         return value
     if key in _DURATIONS:
         return _duration(value, _DURATIONS[key])
+    if key in _FLAGS and isinstance(value, str):
+        value = [token.strip() for token in value.split(",")] if value else []
     if key in _FLAGS and isinstance(value, list):
         ordered = [option for option in _FLAGS[key] if option in value]
         if len(ordered) == len(value):
             return ordered
-    if key == _SCHEDULE and isinstance(value, list):
-        times = [_duration(item, (0, 1439, 60)) for item in value]
-        if len(times) == len(set(times)):
+    if key == _SCHEDULE:
+        if value == "":
+            return []
+        if isinstance(value, list):
+            times = set()
+            for item in value:
+                if item == "":
+                    continue
+                if not isinstance(item, str) or not re.fullmatch(
+                    r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::00)?", item
+                ):
+                    raise SaltInvocationError("Expected a whole-minute local recycle time")
+                hour, minute, *_ = item.split(":")
+                times.add(f"{hour.zfill(2)}:{minute}:00")
             return sorted(times)
     raise SaltInvocationError(f"Invalid IIS pool setting: {key}")
 
@@ -255,7 +301,9 @@ function Write-PoolSettings($pool) {
         foreach ($prop in $p.expected.PSObject.Properties) {
             $actual = @($now[$prop.Name] | Sort-Object) -join ','
             $before = @($prop.Value | Sort-Object) -join ','
-            if ($actual -cne $before) { throw 'IIS pool settings changed during reconciliation' }
+            if (-not $now.ContainsKey($prop.Name) -or $actual -cne $before) {
+                throw 'IIS pool settings changed during reconciliation'
+            }
         }
     }
     foreach ($prop in $p.updates.PSObject.Properties) {
@@ -268,9 +316,18 @@ function Write-PoolSettings($pool) {
         $value = $prop.Value
         if ($key -eq 'schedule') {
             $schedule = $pool.Recycling.PeriodicRestart.Schedule
-            $schedule.Clear()
+            # IIS schedule supports clear/add, but no remove element for inherited times.
+            # Keep inheritance intact on a purely additive update.
+            $existing = @()
+            if (-not $p.create) { $existing = @($now[$prop.Name]) }
+            if ($p.create -or @($existing | Where-Object { $_ -notin $value }).Count) {
+                $schedule.Clear()
+                $existing = @()
+            }
             foreach ($time in $value) {
-                [void]$schedule.Add([TimeSpan]::Parse($time, [cultureinfo]::InvariantCulture))
+                if ($time -notin $existing) {
+                    [void]$schedule.Add([TimeSpan]::Parse($time, [cultureinfo]::InvariantCulture))
+                }
             }
             continue
         }
@@ -311,13 +368,16 @@ Write-PoolSettings $pool
 """
 
 
-def payload(name, changes, create=False):
-    """Send only the changed settings and their optimistic preconditions."""
+def payload(name, changes, wanted, create=False):
+    """Check every managed leaf at commit time, writing only actual drift."""
+    expected = {} if create else dict(wanted)
+    if not create:
+        expected.update({key: change["old"] for key, change in changes.items()})
     return {
         "name": name,
         "create": create,
-        "paths": list(changes),
-        "expected": {k: v["old"] for k, v in changes.items()},
+        "paths": list(expected),
+        "expected": expected,
         "updates": {k: v["new"] for k, v in changes.items()},
     }
 
@@ -341,13 +401,11 @@ for ($i=0; $i -lt 40 -and $status.ToString() -in 'Starting','Stopping'; $i++) {
 """
 
 
-REMOVE = r"""
+REMOVE = _REFERENCES + r"""
 $pool = $sm.ApplicationPools[[string]$p.name]
 if ($null -eq $pool) { throw 'Pool no longer exists' }
-foreach ($site in $sm.Sites) {
-    foreach ($app in $site.Applications) {
-        if ($app.ApplicationPoolName -eq $pool.Name) { throw 'Pool is in use' }
-    }
+if ($defaults.ContainsKey($pool.Name) -or $links.ContainsKey($pool.Name)) {
+    throw 'Pool is in use'
 }
 $sm.ApplicationPools.Remove($pool)
 $sm.CommitChanges()

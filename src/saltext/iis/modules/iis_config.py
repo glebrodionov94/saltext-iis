@@ -1,4 +1,4 @@
-"""Manage allowlisted boolean settings at AppHost server or site/application scope."""
+"""Manage allowlisted typed settings at AppHost server or site/application scope."""
 
 from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import d_config as _resource
@@ -24,7 +24,7 @@ def get(section, attribute, location=None):
 
 
 def test(section, attribute, value, location=None):
-    """Return whether the effective boolean matches.
+    """Return whether the effective typed value matches.
 
     CLI Example:
 
@@ -39,11 +39,15 @@ def test(section, attribute, value, location=None):
 def set_(section, attribute, value, location=None, test=False):
     """Return planned or verified changes; never clear inherited values.
 
+    Use native booleans for flags and unsigned 32-bit integers (bytes) for
+    requestLimits.maxAllowedContentLength, requestLimits.maxUrl and
+    requestLimits.maxQueryString under system.webServer/security/requestFiltering.
+
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_config.set section=system.webServer/directoryBrowse attribute=enabled value=False test=True
+        salt '*' iis_config.set section=system.webServer/security/requestFiltering attribute=requestLimits.maxUrl value=4096 test=True
     """
     return set_many({_resource.field(section, attribute): {attribute: value}}, location, test)
 

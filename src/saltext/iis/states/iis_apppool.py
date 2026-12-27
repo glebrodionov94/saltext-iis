@@ -13,6 +13,7 @@ def present(name, pool=None, settings=None, runtime_state=None):
     """
     Ensure the named pool exists and matches requested settings. Use pool to
     override the Salt ID. Test mode only previews drift; matches are no-ops.
+    Omit schedule to preserve it, or pass an empty list to clear it.
 
     .. code-block:: yaml
 
@@ -23,6 +24,9 @@ def present(name, pool=None, settings=None, runtime_state=None):
             - settings:
                 processModel:
                   idleTimeout: '00:20:00'
+                recycling:
+                  periodicRestart:
+                    schedule: ['01:30', '13:30']
     """
     return _backend.state(
         name, __opts__, __salt__["iis_apppool.set"],
@@ -33,7 +37,8 @@ def present(name, pool=None, settings=None, runtime_state=None):
 def absent(name, pool=None):
     """
     Ensure an unreferenced pool is absent. Test mode previews removal; an
-    already absent pool is a no-op. Use pool to override the Salt ID.
+    already absent pool is a no-op. Server and site application defaults
+    block removal. Use pool to override the Salt ID.
 
     .. code-block:: yaml
 

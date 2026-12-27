@@ -78,6 +78,12 @@ $true
 _SOURCES = ("RequestHeader", "ResponseHeader", "ServerVariable")
 
 
+_SENSITIVE = re.compile(
+    r"authorization|cookie|password|passwd|token|secret|apikey|allhttp|allraw|"
+    r"sessionid|xauth|credential|accesskey|querystring|unencodedurl"
+)
+
+
 def _fields(values):
     if not isinstance(values, (list, tuple)) or not values:
         raise SaltInvocationError("Expected a non-empty custom field list")
@@ -97,7 +103,7 @@ def _fields(values):
         source = collection.text(value.get("source_name"), "source_name")
         if (ensure != "Present" or value.get("source_type") not in _SOURCES
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", source)
-                or re.search(r"authorization|cookie|password|token|secret|api[-_]?key|all_http|all_raw", source, re.I)):
+                or _SENSITIVE.search(re.sub(r"[_.-]", "", source.lower()))):
             raise SaltInvocationError("Invalid or sensitive custom field source")
         result.append(dict(log_field_name=name, source_type=value["source_type"], source_name=source))
     return result

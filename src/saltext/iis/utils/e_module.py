@@ -26,12 +26,13 @@ _READ = _LOOKUP + """
 """
 _WRITE = _LOOKUP + """
 if ($found -ne $p.found) { throw 'Endpoint changed' }
+""" + handler.UPDATE + """
 if (!$p.remove -and !$found) {
     $application = $endpoints.CreateElement('application')
     $application['fullPath'] = $processor
     [void]$endpoints.Add($application)
 }
-""" + handler.UPDATE + handler.COMMIT
+""" + handler.COMMIT
 
 _KEYS = {"name": "name", "path": "script_processor", "request_path": "path",
          "verb": "verb", "module_type": "modules"}
@@ -41,7 +42,7 @@ def settings(name, path, request_path, verb, module_type):
     if module_type != "FastCgiModule":
         raise SaltInvocationError("Only FastCgiModule is supported")
     return dict(name=name, path=handler.processor(path),
-                request_path=collection.text(request_path, "request_path"),
+                request_path=handler.option("path", request_path),
                 verb=handler.verbs(verb).split(","), module_type=module_type)
 
 
@@ -84,6 +85,8 @@ def target(name, site, desired=None):
 
 
 def apply(payload, desired, test):
+    payload = dict(payload, ensure_present=desired is not None)
+
     def write(before, changes):
         values = {}
         if desired:
@@ -95,4 +98,7 @@ def apply(payload, desired, test):
             remove=desired is None, found=before["endpoint_setup"],
         ))
 
-    return collection.reconcile(test, lambda: read(payload), lambda row: plan(row, desired), write)
+    def checked_plan(snapshot):
+        return handler.local_changes(snapshot["handler"], plan(snapshot, desired))
+
+    return collection.reconcile(test, lambda: read(payload), checked_plan, write)

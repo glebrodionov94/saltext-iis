@@ -23,7 +23,7 @@ def get(collection, key, location=None):
     return _resource.read(_resource.selector(collection, key, location))
 
 
-def test(collection, key, allowed=None, location=None):
+def test(collection, key, allowed=None, location=None, size_limit=None):
     """Return whether an effective entry matches, including inherited entries.
 
     CLI Example:
@@ -33,21 +33,23 @@ def test(collection, key, allowed=None, location=None):
         salt '*' iis_config_collection.test collection=verbs key=TRACE allowed=False
     """
     target = _resource.selector(collection, key, location)
-    new = _resource.desired(target, allowed)
+    new = _resource.desired(target, allowed, size_limit)
     return _resource.matches(_resource.read(target), new)
 
 
-def set_(collection, key, allowed=None, location=None, test=False):
-    """Plan or verify one local entry; omit allowed for hiddenSegments.
+def set_(collection, key, allowed=None, location=None, test=False, size_limit=None):
+    """Plan or verify one local entry; use size_limit in bytes for headerLimits.
+
+    Pass allowed only for verbs and fileExtensions. Omit both for hiddenSegments.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_config_collection.set collection=verbs key=TRACE allowed=False test=True
+        salt '*' iis_config_collection.set collection=headerLimits key=Cookie size_limit=8192 test=True
     """
     target = _resource.selector(collection, key, location)
-    return _resource.apply(target, _resource.desired(target, allowed), test)
+    return _resource.apply(target, _resource.desired(target, allowed, size_limit), test)
 
 
 def remove(collection, key, location=None, test=False):

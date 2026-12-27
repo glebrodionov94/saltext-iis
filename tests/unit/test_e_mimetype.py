@@ -67,3 +67,11 @@ class Tests(TestCase):
         with self.assertRaises(SaltInvocationError):
             api.test(".txt", "bad")
         self.run_ps.assert_not_called()
+
+    def test_refuse_unexpected_mapping_on_read_and_remove(self):
+        for extra in ({"mime_type": "text/plain; token=canary"}, {"unknown": "canary"}):
+            self.run_ps.return_value = {"extension": ".txt", "mime_type": "text/plain", **extra}
+            for call in (api.get, lambda ext: api.remove(ext, test=True)):
+                with self.assertRaises(CommandExecutionError) as error:
+                    call(".txt")
+                self.assertNotIn("canary", str(error.exception))

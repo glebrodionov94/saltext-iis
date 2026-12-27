@@ -25,3 +25,8 @@ Compared with WebAdministrationDsc WebAppPoolDefaults at
 `ManagedRuntimeVersion` and `IdentityType` map to the fields above. An explicit
 empty runtime string requests no managed code, not omission. Additional safe
 pool fields use the same schema as named pools. No `state` or `name` setting.
+
+For example, `recycling: {periodicRestart: {schedule: ['01:30', '13:30']}}`
+sets the default local recycle times without changing the interval. Use `[]`
+to clear the schedule; omit it to leave it untouched. Matching requested
+fields are checked again before writing any other default.

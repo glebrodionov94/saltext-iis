@@ -24,19 +24,21 @@ def list_():
     """
     return _resource.inventory(_backend.run(_resource.READ + "@{items=$items}", {}))
 
-_WRITE = _resource.READ + r"""
-$found = @($items | Where-Object { $_.name -eq $p.name })
-$path = Join-Path $root $p.name
+
+def _lookup(name):
+    data = _backend.run(_resource.TARGET + "@{items=$items; safe=$safe}", {"name": name})
+    if not isinstance(data, dict) or data.get("safe") is not True:
+        raise _Error("Incomplete IIS backup or backup path collision")
+    return _resource.find(_resource.inventory(data), name)
+
+
+_WRITE = _resource.TARGET + r"""
+if (!$safe) { throw 'Unexpected backup directory' }
 if ($p.create) {
     if ($found.Count -or (Test-Path -LiteralPath $path)) { throw 'Backup path in use' }
     $null = Backup-WebConfiguration -Name $p.name -WarningAction Stop
 } else {
     if ($found.Count -ne 1 -or $found[0].created_utc -cne $p.expected) { throw 'Backup changed' }
-    foreach ($child in Get-ChildItem -LiteralPath $path -Force) {
-        if ($child.PSIsContainer -or ($child.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Unexpected backup contents'
-        }
-    }
     $null = Remove-WebConfigurationBackup -Name $p.name -Confirm:$false -WarningAction Stop
     if (Test-Path -LiteralPath $path) { throw 'Backup path still present' }
 }
@@ -48,7 +50,7 @@ def _change(name, present, test):
     _backend.check_test(test)
     _resource.validate(name)
     with _backend.locked():
-        row = _resource.find(list_(), name)
+        row = _lookup(name)
         if bool(row) == present:
             return {"changes": {}}
         if row:
@@ -58,7 +60,7 @@ def _change(name, present, test):
             payload = {"name": name, "create": present, "expected": row["created_utc"] if row else None}
             if _backend.run(_WRITE, payload) is not True:
                 raise _Error("IIS backup operation not confirmed")
-            if bool(_resource.find(list_(), name)) != present:
+            if bool(_lookup(name)) != present:
                 raise _Error("IIS backup verification failed")
         return {"changes": {"backup": {"old": None if present else name, "new": name if present else None}}}
 

@@ -62,3 +62,46 @@ class Resource(TestCase):
                                             attribute="enabled", value=False, location=None)
             state.batch_configured("label", {}, "Demo")
             adapter.assert_called_with("label", state.__opts__, mod.set_many, settings={}, location="Demo")
+
+    filtering = "system.webServer/security/requestFiltering"
+
+    def test_request_limits_batch(self):
+        limits = {"requestLimits.maxAllowedContentLength": 30000000,
+                  "requestLimits.maxUrl": 4096, "requestLimits.maxQueryString": 2048,
+                  "allowDoubleEscaping": False}
+        before = {self.filtering: limits}
+        after = {self.filtering: {**limits, "requestLimits.maxAllowedContentLength": 4294967295,
+                                  "requestLimits.maxQueryString": 0}}
+        self.call.return_value = before
+        plan = mod.set_many(after, location="Site/app", test=True)
+        self.assertEqual(plan["changes"], {
+            self.filtering + "/requestLimits.maxAllowedContentLength": {"old": 30000000, "new": 4294967295},
+            self.filtering + "/requestLimits.maxQueryString": {"old": 2048, "new": 0},
+        })
+        self.call.side_effect = [before, True, after, after]
+        self.assertEqual(mod.set_many(after, location="Site/app"), plan)
+        self.assertEqual(mod.set_many(after, location="Site/app"), {"changes": {}})
+        writes = [a.args[1] for a in self.call.call_args_list if "CommitChanges" in a.args[0]]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["location"], "Site/app")
+        self.assertEqual(len(writes[0]["changes"]), 2)
+
+    def test_limit_types_and_ownership(self):
+        key = "requestLimits.maxUrl"
+        for bad in [True, False, -1, 2**32, 1.0, "1", None]:
+            with self.assertRaises(SaltInvocationError):
+                mod.set_many({self.section: {"enabled": True}, self.filtering: {key: bad}})
+        for section, attr in [(self.section, key), (self.filtering, "requestLimits.headerLimits"),
+                              (self.filtering + "/requestLimits", "maxUrl"),
+                              ("system.webServer/security/access", "sslFlags"),
+                              (self.filtering, "verbs.allowed"), (self.filtering, [])]:
+            with self.assertRaises(SaltInvocationError):
+                mod.get(section, attr)
+        self.call.assert_not_called()
+        for bad in [True, -1, 2**32, 1.0, "1", None]:
+            self.call.return_value = {self.filtering: {key: bad}}
+            with self.assertRaises(CommandExecutionError):
+                mod.test(self.filtering, key, 1)
+        self.call.side_effect = [{self.filtering: {key: 0}}, True, {self.filtering: {key: True}}]
+        with self.assertRaises(CommandExecutionError):
+            mod.set_(self.filtering, key, 1)

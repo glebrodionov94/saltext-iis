@@ -15,7 +15,8 @@ Use a unique name per snapshot: 1–100 ASCII letters, digits, dot, underscore
 or hyphen, starting with a letter or digit. No trailing dot, DOS device name,
 wildcard or CFGHISTORY prefix. Existing names are no-ops, not refreshes.
 Removal permanently deletes that named backup; keep the directory dedicated
-to IIS. The provider rechecks the target at apply; filesystem collisions and
-unexpected directory contents may block a previewed change. Verification
-checks presence, not restorability. No restore, site file or key backup,
+to IIS. Ordinary extra files can be deleted with it. Preview, apply and
+readback check the target path for collisions. Existing backups require a
+nonempty `applicationHost.config`, no child directories and no reparse
+points. Metadata checks do not prove restorability. No restore, site file or key backup,
 retention policy, automatic state, or IIS restart is implemented.
