@@ -20,7 +20,7 @@ def list_():
 
         salt '*' iis_isapi_cgi.list
     """
-    return _resource.inventory()
+    return [_resource.project(row) for row in _resource.inventory()]
 
 
 def get(path):
@@ -32,24 +32,24 @@ def get(path):
 
         salt '*' iis_isapi_cgi.get path='C:\Demo\app.dll'
     """
-    return _resource.read(path)
+    return _resource.project(_resource.read(path))
 
 
-def test(path, allowed=None, description=None, group_id=None):
+def test(path, settings=None):
     r"""Return whether the entry exists and all supplied fields match.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_isapi_cgi.test path='C:\Demo\app.dll' allowed=False
+        salt '*' iis_isapi_cgi.test path='C:\Demo\app.dll' settings='{"allowed":false}'
     """
-    desired = _resource.settings(allowed, description, group_id)
-    row = get(path)
+    desired = _resource.requested(settings)
+    row = _resource.read(path)
     return row is not None and all(row[k] == v for k, v in desired.items())
 
 
-def set_(path, allowed=None, description=None, group_id=None, test=False):
+def set_(path, settings=None, test=False):
     r"""Return planned or verified changes. Creation requires explicit allowed.
 
     Omitted attributes are preserved. Empty strings clear text fields.
@@ -58,9 +58,9 @@ def set_(path, allowed=None, description=None, group_id=None, test=False):
 
     .. code-block:: bash
 
-        salt '*' iis_isapi_cgi.set path='C:\Demo\app.dll' allowed=False test=True
+        salt '*' iis_isapi_cgi.set path='C:\Demo\app.dll' settings='{"allowed":false}' test=True
     """
-    return _resource.apply(path, _resource.settings(allowed, description, group_id), test)
+    return _change(path, _resource.requested(settings), test)
 
 
 def remove(path, test=False):
@@ -72,7 +72,7 @@ def remove(path, test=False):
 
         salt '*' iis_isapi_cgi.remove path='C:\Demo\app.dll' test=True
     """
-    return _resource.apply(path, None, test)
+    return _change(path, None, test)
 
 
 def allow(path, test=False):
@@ -84,7 +84,7 @@ def allow(path, test=False):
 
         salt '*' iis_isapi_cgi.allow path='C:\Demo\app.dll' test=True
     """
-    return _resource.apply(path, {"allowed": True}, test, existing_only=True)
+    return _change(path, {"allowed": True}, test, existing_only=True)
 
 
 def deny(path, test=False):
@@ -96,4 +96,9 @@ def deny(path, test=False):
 
         salt '*' iis_isapi_cgi.deny path='C:\Demo\app.dll' test=True
     """
-    return _resource.apply(path, {"allowed": False}, test, existing_only=True)
+    return _change(path, {"allowed": False}, test, existing_only=True)
+
+
+def _change(path, values, test, existing_only=False):
+    delta = _resource.apply(path, values, test, existing_only=existing_only)["changes"]
+    return _backend.outcome(_resource.changes(path, delta), test)

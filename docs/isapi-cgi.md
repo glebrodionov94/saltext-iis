@@ -8,7 +8,7 @@ nor `notListedCgisAllowed` is changed.
 
 ## States
 
-`present(name, path, allowed=None, description=None, group_id=None)` creates
+`present(name, path, settings=None)` creates
 or updates the entry. `absent(name, path)` removes just that entry. `name`
 is a Salt label, never a selector. A pending Salt preview returns `result: null`;
 convergence returns `result: true` and empty `changes` without a write.
@@ -19,9 +19,10 @@ Example for a trusted 1C Web Extension (substitute the installed path):
 1C Web Extension Demo:
   iis_isapi_cgi.present:
     - path: 'C:\Program Files (x86)\1cv8\8.3.25.1234\bin\wsisapi.dll'
-    - allowed: true
-    - description: '1C Web Extension Demo'
-    - group_id: '1C'
+    - settings:
+        allowed: true
+        description: '1C Web Extension Demo'
+        group_id: '1C'
 ```
 
 To retire a CGI registration after checking the server's unlisted policy:
@@ -36,14 +37,14 @@ retire-demo-cgi:
 
 | Function | Contract |
 | --- | --- |
-| `list()` | Entries in IIS order; `[]` for an empty collection. |
-| `get(path)` | One dictionary with `path`, `allowed`, `description`, `group_id`, or `None` if missing. |
-| `test(path, allowed=None, description=None, group_id=None)` | Boolean. False when missing; otherwise compares only supplied fields. |
-| `set(path, allowed=None, description=None, group_id=None, test=False)` | Create or update. Creation requires explicit boolean `allowed`, even for preview. |
+| `list()` | Entries shaped like `get`, in IIS order; `[]` for an empty collection. |
+| `get(path)` | One dictionary with `path` and `settings` (`allowed`, `description`, `group_id`), or `None` if missing. |
+| `test(path, settings=None)` | Boolean. False when missing; otherwise compares only supplied fields. |
+| `set(path, settings=None, test=False)` | Create or update. Creation requires explicit boolean `allowed`, even for preview. |
 | `allow(path, test=False)` / `deny(path, test=False)` | Set only `allowed` to true / false. Missing entry is an error, including in preview. |
 | `remove(path, test=False)` | Remove if present. An absent entry is a no-op. |
 
-Omit an attribute or pass `None` to preserve its current value. New text
+Omit a field in `settings` to preserve its current value. Null fields are invalid. New text
 fields default to `''`. An empty string clears a text field; otherwise use
 printable strings without surrounding whitespace. Text comparisons are
 case-sensitive. `group_id` maps to IIS `groupId`. Do not put secrets in these
@@ -52,12 +53,13 @@ fields: they appear in inventory and changes.
 ```bash
 salt 'web01' iis_isapi_cgi.list
 salt 'web01' iis_isapi_cgi.get path='C:\Demo\app.exe'
-salt 'web01' iis_isapi_cgi.set path='C:\Demo\app.exe' allowed=False test=True
+salt 'web01' iis_isapi_cgi.set path='C:\Demo\app.exe' settings='{"allowed":false}' test=True
 salt 'web01' iis_isapi_cgi.deny path='C:\Demo\app.exe' test=True
 ```
 
-Mutators return `{'changes': {field: {'old': value, 'new': value}}}` or
-`{'changes': {}}`. `test=True` previews without committing. Both `test` and
+Mutators return `result`, `changes`, `comment`. Pending previews return null
+result. A no-op returns true with empty changes. Changes include `identity.path`,
+`exists` on creation/removal, and changed `settings` leaves as old/new pairs. `test=True` previews without committing. Both `test` and
 `allowed` require actual booleans when supplied (not integers or strings).
 Writes use the local extension lock, check the selected row again before
 commit and verify it after reopening IIS. Other editors do not share the

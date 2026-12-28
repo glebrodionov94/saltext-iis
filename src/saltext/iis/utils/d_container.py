@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend
+from saltext.iis.utils import a_pool, backend, contract
 
 
 _FIELDS = {
@@ -70,12 +70,14 @@ def _valid(kind, value):
 
 
 def select(name, container, settings, write=False):
-    if not isinstance(name, str) or not re.fullmatch(r"[\w-](?:[\w .-]*[\w-])?", name):
+    if container == "AppPools":
+        a_pool.pool_name(name)
+    elif not isinstance(name, str) or not re.fullmatch(r"[\w-](?:[\w .-]*[\w-])?", name):
         raise SaltInvocationError("Invalid IIS container name")
     if not isinstance(container, str) or container not in _FIELDS:
         raise SaltInvocationError("Use Sites or AppPools")
     if not isinstance(settings, dict if write else list) or not settings:
-        raise SaltInvocationError("Use a non-empty settings list for get or mapping for set")
+        raise SaltInvocationError("Use a non-empty fields list for get or mapping for set")
     schema = _FIELDS[container]
     for key in settings:
         if not isinstance(key, str) or key not in schema:
@@ -115,3 +117,84 @@ def apply(name, container, settings, test):
             if read(target) != settings:
                 raise CommandExecutionError("Container verification failed")
         return {"changes": changes}
+
+
+_NAMES = {
+    "Sites": {
+        "server_auto_start": "serverAutoStart",
+        "limits.max_connections": "limits.maxConnections",
+        "limits.max_bandwidth": "limits.maxBandwidth",
+    },
+    "AppPools": {
+        "auto_start": "autoStart",
+        "enable_32bit_app_on_win64": "enable32BitAppOnWin64",
+        "managed_pipeline_mode": "managedPipelineMode",
+        "start_mode": "startMode",
+        "managed_runtime_version": "managedRuntimeVersion",
+        "queue_length": "queueLength",
+        "process_model.max_processes": "processModel.maxProcesses",
+        "process_model.load_user_profile": "processModel.loadUserProfile",
+        "process_model.pinging_enabled": "processModel.pingingEnabled",
+    },
+}
+
+
+def names(container):
+    if not isinstance(container, str) or container not in _NAMES:
+        raise SaltInvocationError("Use Sites or AppPools")
+    return _NAMES[container]
+
+
+def selection(container, container_name, fields):
+    schema = names(container)
+    if fields is None:
+        fields = list(schema)
+    if not isinstance(fields, list) or not all(isinstance(k, str) and k in schema for k in fields):
+        raise SaltInvocationError("Expected a list of supported field paths")
+    return select(container_name, container, [schema[k] for k in fields])
+
+
+def requested(container, settings):
+    fields = names(container)
+    values = contract.settings(settings, (k.split(".")[0] for k in fields), required=True)
+    flat = {}
+    for key, value in values.items():
+        if key in fields:
+            flat[key] = value
+        else:
+            children = [k.split(".")[1] for k in fields if k.startswith(key + ".")]
+            for leaf, item in contract.settings(value, children).items():
+                flat[f"{key}.{leaf}"] = item
+    for path, value in flat.items():
+        if not _valid(_FIELDS[container][fields[path]], value):
+            raise SaltInvocationError(f"Invalid settings.{path}")
+    return {fields[path]: value for path, value in flat.items()}
+
+
+def project(container, data):
+    result = {}
+    for path, key in names(container).items():
+        if key in data:
+            parent, _, leaf = path.rpartition(".")
+            branch = result.setdefault(parent, {}) if parent else result
+            branch[leaf] = data[key]
+    return result
+
+
+def exists(container, container_name):
+    first = next(iter(names(container)))
+    return read(selection(container, container_name, [first])) is not None
+
+
+def update(container, container_name, settings, test):
+    backend.check_test(test)
+    values = requested(container, settings)
+    if not values:
+        if not exists(container, container_name):
+            raise CommandExecutionError("IIS container not found")
+        return {}
+    delta = apply(container_name, container, values, test)["changes"]
+    if not delta:
+        return {}
+    return {"identity": {"container": container, "container_name": container_name},
+            "settings": project(container, delta)}

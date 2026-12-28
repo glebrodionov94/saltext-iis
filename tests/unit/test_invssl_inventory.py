@@ -15,8 +15,8 @@ class Inventory(TestCase):
             dict(site="Secure", local=True, value=40, locked=True),
         ]
         self.assertEqual(iis_ssl.list_(), [
-            {"site": "Disabled", "bindings": []},
-            {"site": "Secure", "bindings": ["Ssl", "SslNegotiateCert"]},
+            {"site": "Disabled", "settings": {"access_flags": []}, "meta": {"view": "local"}},
+            {"site": "Secure", "settings": {"access_flags": ["Ssl", "SslNegotiateCert"]}, "meta": {"view": "local"}},
         ])
         run.assert_called_once()
         script, payload = run.call_args.args
@@ -50,19 +50,24 @@ class Inventory(TestCase):
         for site in (None, "Example"):
             run.reset_mock()
             run.return_value = rows
-            self.assertEqual(iis_mimetype.list_(site), rows)
+            scope = {"site": site} if site else None
+            canonical = {"configuration_scope": "apphost", **(scope or {})}
+            projected = [{"extension": item["extension"], "scope": canonical,
+                          "settings": {"mime_type": item["mime_type"]}, "meta": {"view": "effective"}}
+                         for item in rows]
+            self.assertEqual(iis_mimetype.list_(scope), projected)
             run.assert_called_once()
             script, payload = run.call_args.args
-            self.assertEqual(payload, {"site": site, "section": "system.webServer/staticContent"})
+            self.assertEqual(payload, {"site": site, "scope": canonical, "section": "system.webServer/staticContent"})
             self.assertNotIn("CommitChanges", script)
             self.assertNotIn("Example", script)
             run.return_value = rows[0]
-            self.assertEqual(iis_mimetype.get(".pdf", site), rows[0])
+            self.assertEqual(iis_mimetype.get(".pdf", scope), projected[0])
 
     def test_bad_scope(self, run):
         for site in (False, "", "Example/app", "*"):
             with self.assertRaises(SaltInvocationError):
-                iis_mimetype.list_(site)
+                iis_mimetype.list_({"site": site})
         run.assert_not_called()
 
     def test_invalid_or_duplicate_mappings(self, run):

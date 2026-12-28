@@ -16,11 +16,22 @@ ROW = dict(name="Demo", path="*.demo", verb="GET, POST", modules="FastCgiModule"
 SUMMARY = {"name": "Other", "supported": False}
 
 
+SERVER = {"configuration_scope": "apphost"}
+
+
+def expected(row, scope):
+    fields = dict(row, verb=[v.strip() for v in row["verb"].split(",")], modules=row["modules"].split(","))
+    view = "local" if scope["configuration_scope"] == "web_config" else "effective"
+    return [dict(handler=fields.pop("name"), settings=fields, scope=scope, meta=dict(view=view, supported=True)),
+            dict(handler="Other", scope=scope, meta=dict(supported=False))]
+
+
 class InventoryTests(TestCase):
     @patch.object(backend, "run")
     def test_handler_bulk(self, run):
         run.return_value = {"rows": [dict(ROW, _inherited=True), SUMMARY]}
-        self.assertEqual(iis_handler.list_("Site", "/app"), [ROW, SUMMARY])
+        scope = dict(site="Site", application="/app")
+        self.assertEqual(iis_handler.list_(scope), expected(ROW, dict(scope, **SERVER)))
         run.assert_called_once()
         script, payload = run.call_args.args
         self.assertNotIn("CommitChanges", script)
@@ -33,9 +44,13 @@ class InventoryTests(TestCase):
     @patch.object(backend, "run")
     def test_fastcgi_bulk(self, run):
         run.return_value = {"rows": [dict(ROW, endpoint_setup=True), SUMMARY]}
-        self.assertEqual(iis_module.list_(), [dict(name="Demo", path=ROW["script_processor"],
-                         request_path="*.demo", verb=["GET", "POST"], module_type="FastCgiModule",
-                         endpoint_setup=True), SUMMARY])
+        settings = dict(path=ROW["script_processor"], request_path="*.demo", verb=["GET", "POST"],
+                        module_type="FastCgiModule")
+        self.assertEqual(iis_module.list_(), [
+            dict(module="Demo", settings=settings, scope=SERVER, meta=dict(view="effective", supported=True),
+                 relations=dict(endpoint_setup=True)),
+            dict(module="Other", scope=SERVER, meta=dict(supported=False)),
+        ])
         run.assert_called_once()
         script = run.call_args.args[0]
         self.assertIn("FastCgiModule", script)
@@ -47,9 +62,9 @@ class InventoryTests(TestCase):
                         modules="StaticFileModule,DefaultDocumentModule,DirectoryListingModule")
         other = dict(ROW, name="Other", script_processor=r"C:\Tools\demo.exe|secret")
         run.return_value = {"rows": [standard, other]}
-        self.assertEqual(iis_handler.list_(), [standard, SUMMARY])
+        self.assertEqual(iis_handler.list_(), expected(standard, SERVER))
         run.return_value = {"rows": [dict(other, endpoint_setup=False)]}
-        self.assertEqual(iis_module.list_(), [SUMMARY])
+        self.assertEqual(iis_module.list_(), [dict(module="Other", scope=SERVER, meta=dict(supported=False))])
         run.return_value = other
         with self.assertRaises(CommandExecutionError):
             iis_handler.get("Other")
@@ -68,9 +83,9 @@ class InventoryTests(TestCase):
     @patch.object(backend, "run")
     def test_invalid_scope(self, run):
         with self.assertRaises(SaltInvocationError):
-            iis_handler.list_(site="Demo", configuration_scope="web_config")
+            iis_handler.list_(scope=dict(site="Demo", configuration_scope="web_config"))
         with self.assertRaises(SaltInvocationError):
-            iis_module.list_("Site/app")
+            iis_module.list_(scope=dict(site="Site/app"))
         run.assert_not_called()
 
     @patch.object(handler_scope, "_path", return_value="web.config")
@@ -82,8 +97,9 @@ class InventoryTests(TestCase):
         <add name="Other" path="*" verb="*" scriptProcessor="C:\\demo.exe|secret"/>
         </handlers></system.webServer></configuration>"""
         with patch.object(handler_scope, "_file", return_value=nullcontext((xml, None))) as opened:
-            self.assertEqual(iis_handler.list_("Site", "/", "web_config"), [ROW, SUMMARY])
+            scope = dict(site="Site", application="/", configuration_scope="web_config")
+            self.assertEqual(iis_handler.list_(scope), expected(ROW, scope))
             opened.assert_called_once_with("web.config", False)
         run.assert_called_once()
         with patch.object(handler_scope, "_file", return_value=nullcontext((None, None))):
-            self.assertEqual(iis_handler.list_("Site", "/", "web_config"), [])
+            self.assertEqual(iis_handler.list_(scope), [])

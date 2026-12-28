@@ -16,10 +16,12 @@ class RecycleTest(unittest.TestCase):
     def test_preview_requires_started_pool(self):
         for action in (pools.restart, pools.recycle):
             with patch.object(backend, "locked"), patch.object(backend, "run") as run, patch.object(
-                pools, "get", return_value={"state": "Started"}
+                pools, "get", return_value={"runtime_state": "Started"}
             ) as get:
-                self.assertEqual(action("Web", True), {"changes": {"recycle": {"old": False, "new": True}}})
-                for row in (None, {"state": "Stopped"}, {"state": "Starting"}, {"state": "Unknown"}):
+                self.assertEqual(action(application_pool="Web", test=True)["changes"], {
+                    "identity": {"application_pool": "Web"}, "action": "recycle",
+                })
+                for row in (None, {"runtime_state": "Stopped"}, {"runtime_state": "Starting"}, {"runtime_state": "Unknown"}):
                     get.return_value = row
                     with self.assertRaises(CommandExecutionError):
                         action("Web", test=True)
@@ -28,18 +30,20 @@ class RecycleTest(unittest.TestCase):
                 run.assert_not_called()
 
     def test_apply_requires_acceptance_and_readback(self):
-        started = {"state": "Started"}
+        started = {"runtime_state": "Started"}
         for action in (pools.restart, pools.recycle):
             with patch.object(backend, "locked") as locked, patch.object(
                 backend, "run", return_value={"accepted": True}
             ) as run, patch.object(pools, "get", return_value=started) as get:
-                self.assertEqual(action("Web"), {"changes": {"recycle": {"old": False, "new": True}}})
+                self.assertEqual(action(application_pool="Web")["changes"], {
+                    "identity": {"application_pool": "Web"}, "action": "recycle",
+                })
                 locked.assert_called_once_with()
                 run.assert_called_once_with(a_pool.RUNTIME, {
                     "name": "Web", "action": "Recycle", "before": "Started", "target": "Started",
                 })
                 self.assertEqual(get.call_count, 2)
-                get.side_effect = [started, {"state": "Stopped"}, started]
+                get.side_effect = [started, {"runtime_state": "Stopped"}, started]
                 with self.assertRaises(CommandExecutionError):
                     action("Web")
                 run.return_value = {"accepted": 1}
@@ -57,11 +61,21 @@ class ConfigTest(unittest.TestCase):
         with patch.object(backend, "run", return_value=row) as run:
             settings = pools.get("web", config_only=True)
             self.assertEqual(settings, {
-                "autoStart": False, "cpu": {"limit": 0}, "managedRuntimeVersion": "",
-                "recycling": {"logEventOnRecycle": ["Time", "Memory"]},
+                "auto_start": False, "cpu": {"limit": 0}, "managed_runtime_version": "",
+                "recycling": {"log_event_on_recycle": ["Time", "Memory"]},
             })
             self.assertEqual(a_pool.desired(settings)["cpu.limit"], 0)
             paths = run.call_args.args[1]["paths"]
+            run.return_value = {
+                "name": "Web", "state": "Started", "applications": [],
+                "is_application_default": False,
+                "settings": {"autoStart": False, "cpu.limit": 0, "managedRuntimeVersion": "",
+                             "recycling.logEventOnRecycle": ["Memory", "Time"]},
+            }
+            with patch.object(backend, "locked"):
+                preview = pools.set_(application_pool="Web", settings=settings, test=True)
+                self.assertIs(preview["result"], True)
+                self.assertEqual(preview["changes"], {})
             for key in ("processModel.password", "processModel.userName", "CLRConfigFile",
                         "managedRuntimeLoader", "recycling.periodicRestart.schedule"):
                 self.assertNotIn(key, paths)

@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, d_config
+from saltext.iis.utils import backend, contract, d_config
 
 
 _KEYS = {
@@ -132,17 +132,17 @@ def desired(target, allowed, size_limit):
     row = {"key": target["key"], "local": True}
     if target["collection"] == "headerLimits":
         if allowed is not None or not _valid_size(size_limit):
-            raise SaltInvocationError("headerLimits requires only an unsigned 32-bit size_limit")
+            raise SaltInvocationError("headerLimits requires only an unsigned 32-bit settings.size_limit")
         row["size_limit"] = size_limit
     elif size_limit is not None:
-        raise SaltInvocationError("size_limit is only valid for headerLimits")
+        raise SaltInvocationError("settings.size_limit is only valid for headerLimits")
     elif target["collection"] == "hiddenSegments":
         if allowed is not None:
-            raise SaltInvocationError("hiddenSegments takes only a key")
+            raise SaltInvocationError("hiddenSegments does not support settings.allowed")
     elif type(allowed) is bool:
         row["allowed"] = allowed
     else:
-        raise SaltInvocationError("Supply a boolean allowed flag")
+        raise SaltInvocationError("settings.allowed must be a boolean")
     return row
 
 
@@ -190,7 +190,7 @@ def _validate_row(target, row):
 def matches(old, new):
     if old is None or new is None:
         return old is new
-    return all(old.get(k) == new.get(k) for k in ("allowed", "size_limit"))
+    return all(old.get(k) == new[k] for k in ("allowed", "size_limit") if k in new)
 
 
 def apply(target, new, test):
@@ -204,6 +204,10 @@ def apply(target, new, test):
                 raise CommandExecutionError("Cannot modify an inherited or shadowed entry")
             if new is not None:
                 new = dict(new, key=old["key"])
+        elif new is not None and target["collection"] != "hiddenSegments":
+            required = "size_limit" if target["collection"] == "headerLimits" else "allowed"
+            if required not in new:
+                raise SaltInvocationError(f"Creation requires settings.{required}")
         delta = {"old": old, "new": new}
         if not test:
             if backend.run(_WRITE, {**target, **delta}) is not True:
@@ -211,3 +215,36 @@ def apply(target, new, test):
             if read(target) != new:
                 raise CommandExecutionError("Collection verification failed")
         return {"changes": {"entry": delta}}
+
+
+def requested(target, settings):
+    fields = contract.settings(settings, ("allowed", "size_limit"))
+    if not fields:
+        return {"key": target["key"], "local": True}
+    return desired(target, fields.get("allowed"), fields.get("size_limit"))
+
+
+def project(collection, scope, row):
+    if row is None:
+        return None
+    return {
+        "collection": collection, "scope": scope, "key": row["key"],
+        "settings": {k: row[k] for k in ("allowed", "size_limit") if k in row},
+        "meta": {"view": "effective", "local": row["local"]},
+    }
+
+
+def changes(target, scope, delta):
+    if not delta:
+        return {}
+    old, new = delta["entry"]["old"], delta["entry"]["new"]
+    result = {"identity": {"collection": target["collection"], "scope": scope,
+                           "key": (old or new)["key"]}}
+    if old is None or new is None:
+        result["exists"] = {"old": old is not None, "new": new is not None}
+    if new and target["collection"] != "hiddenSegments":
+        result["settings"] = {
+            key: {"old": (old or {}).get(key), "new": new[key]}
+            for key in ("allowed", "size_limit") if key in new
+        }
+    return result

@@ -18,23 +18,23 @@ class HandlerOwnershipTests(TestCase):
         handlers = tree.find(f"location[@path='{self.site}/demo']/system.webServer/handlers")
         ET.SubElement(handlers, "remove", name="Parent")
         tree.write(self.file)
-        self.suppressed = dict(self.target, name="Parent")
+        self.suppressed = dict(self.target, handler="Parent")
 
     def test_present_cannot_shadow_local_remove(self):
         before = self.file.read_bytes()
-        self.assertEqual(api.get("Parent", site=self.site)["path"], "*.parent")
+        self.assertEqual(api.get("Parent", scope=dict(site=self.site))["settings"]["path"], "*.parent")
         self.assertIsNone(api.get(**self.suppressed))
         for preview in (True, False):
             with self.subTest(preview=preview):
                 with self.assertRaises(CommandExecutionError):
-                    api.set_(**self.suppressed, **self.fields, test=preview)
+                    api.set_(**self.suppressed, settings=self.fields, test=preview)
                 self.assertEqual(self.file.read_bytes(), before)
 
     def test_absent_and_unrelated_changes_preserve_remove(self):
         before = self.file.read_bytes()
         self.assertFalse(api.remove(**self.suppressed)["changes"])
         self.assertEqual(self.file.read_bytes(), before)
-        self.assertTrue(api.set_(**self.target, **self.fields)["changes"])
+        self.assertTrue(api.set_(**self.target, settings=self.fields)["changes"])
         self.assertTrue(api.remove(**self.target)["changes"])
         self.assertIsNone(api.get(**self.suppressed))
         self.assertCountEqual(

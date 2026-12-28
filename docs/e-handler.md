@@ -1,9 +1,11 @@
 # Handler mappings
 
 `iis_handler.get`, `test`, `set` and `remove` identify one case-sensitive IIS
-`name` at server, site or application scope. ApplicationHost.config is the default. State `present`
-and `absent` use `handler` or the Salt ID. New handlers need a `path` pattern
-and `verb` (comma-separated or a list); omitted update fields are preserved.
+`handler` at server, site or application scope. ApplicationHost.config is the default. State `present`
+and `absent` use `handler` or the Salt ID. `test`, `set` and `present` take a
+`settings` mapping. Creation needs `settings.path` and `settings.verb`;
+omitted update fields are preserved. `verb` and `modules` are ordered lists
+of strings (CSV input is normalized).
 At server scope a new entry goes before `StaticFile` if present, otherwise
 last. Site handlers merge **before** inherited handlers. A new site handler
 goes after existing local handlers but before the first server name or local
@@ -17,11 +19,12 @@ ambiguous same-name overrides. Existing `<clear/>` directives are not repaired.
 serve-demo:
   iis_handler.present:
     - handler: Demo
-    - path: '*.demo'
-    - verb: [GET, HEAD]
-    - modules: StaticFileModule
-    - require_access: Read
-    - resource_type: File
+    - settings:
+        path: '*.demo'
+        verb: [GET, HEAD]
+        modules: [StaticFileModule]
+        require_access: Read
+        resource_type: File
 ```
 
 WebAdministrationDsc WebApplicationHandler (6fe14c3a) PhysicalHandlerPath
@@ -40,23 +43,30 @@ Handler option strings such as request patterns and script processor paths must 
 
 ## Inventory
 
-`iis_handler.list(site=None, application=None, configuration_scope='apphost')`
+`iis_handler.list(scope=None)`
 returns mappings in IIS order, or `[]`. AppHost includes inherited mappings.
 `web_config` lists only direct local `<add>` entries, not inherited mappings
 or `<remove>` and `<clear>` directives. A missing file returns `[]`.
-Supported rows have the same fields as `get`. An unsupported option such as
-processor arguments yields only `{"name": "Demo", "supported": false}`;
-`get` remains strict. Invalid or ambiguous configuration still raises an error.
+Supported rows have the same fields as `get`: `handler`, canonical `scope`,
+`settings`, `meta.supported: true` and `meta.view` (`effective` for AppHost,
+`local` for web.config). Pass the returned `settings` to `test` with the same
+handler and scope. Missing entries return null from `get`. Unsupported options
+such as empty modules, duplicate verbs or processor arguments yield only
+`handler`, `scope` and `meta.supported: false` in the list. Direct lookups and
+changes to these mappings fail. Invalid or ambiguous configuration still raises
+an error.
 
 ```bash
-salt '*' iis_handler.list site=Example application=/demo configuration_scope=web_config
+salt '*' iis_handler.list scope='{"site":"Example","application":"/demo","configuration_scope":"web_config"}'
 ```
 
 ## Application handlers
 
-All execution functions and both states accept `application=None` and
-`configuration_scope='apphost'` as trailing options. Supply an existing `site`
-and an existing absolute IIS application path such as `/demo` or `/team/demo`.
+All execution functions and both states accept `scope`. Omit it for server
+AppHost. A supplied scope must be nonempty. `scope.configuration_scope`
+defaults to `apphost`. For site scope supply `scope.site` only. To select an
+application add `scope.application` with an existing absolute path such as
+`/demo` or `/team/demo`.
 `/` explicitly selects the root application. A missing application is an error,
 not an instruction to create a location, virtual directory or site.
 
@@ -66,7 +76,13 @@ not an instruction to create a location, virtual directory or site.
 - `web_config` requires an application and manages only the direct
   `configuration/system.webServer/handlers` in its root virtual directory's
   `web.config`. `get` returns `None` for a missing local entry, even if an
-  inherited handler exists. Creation can create the file and missing elements;
+  inherited handler exists. A lone `<remove name="Parent"/>` means local
+  absence: `test` returns false, `absent` is a no-op and creation is refused,
+  even if AppHost no longer has that name. If the directive precedes a local
+  `<add>` of the same name, only the addition is read, updated or deleted;
+  the removal directive stays in place. Duplicate removals and a removal
+  following a same-name addition are rejected.
+  Creation can create the file and missing elements;
   removal leaves the file and other sections in place. The handlers section
   must be delegated in AppHost. No fallback to AppHost or automatic unlocking.
 
@@ -76,8 +92,8 @@ handler there, including static file mappings, and may affect child applications
 Review the preview before applying. Existing local mappings retain their order
 and attributes. A same-name inherited mapping requires a new local definition
 with `path` and `verb` when clearing. `false` and omission preserve any existing
-clear. `test` checks the directive when requested; `get` retains its existing
-handler-only shape. `remove` and `absent` never undo a clear. Newly introducing
+clear. `test` checks the directive when requested; `get` describes only
+the selected mapping. `remove` and `absent` never undo a clear. Newly introducing
 a clear in a collection with local `<remove>` directives is refused.
 
 For example, after installing the ISAPI role service and separately allowing
@@ -87,24 +103,29 @@ the DLL, declare a dedicated application handler:
 demo-extension:
   iis_handler.present:
     - handler: 1C Web Extension Demo
-    - site: Demo Site
-    - application: /demo
-    - configuration_scope: web_config
+    - scope: {site: Demo Site, application: /demo, configuration_scope: web_config}
     - clear_inherited: true
-    - path: '*'
-    - verb: '*'
-    - modules: IsapiModule
-    - script_processor: 'C:\Program Files (x86)\1cv8\8.3.27.0000\bin\wsisapi.dll'
-    - resource_type: Unspecified
-    - require_access: 'None'
+    - settings:
+        path: '*'
+        verb: ['*']
+        modules: [IsapiModule]
+        script_processor: 'C:\Program Files (x86)\1cv8\8.3.27.0000\bin\wsisapi.dll'
+        resource_type: Unspecified
+        require_access: 'None'
 ```
 
 Replace the sample version and check the application's pool architecture and
 handler precedence. To leave inheritance intact and manage an AppHost location:
 
 ```bash
-salt '*' iis_handler.set name=Demo site='Demo Site' application=/demo configuration_scope=apphost path='*.demo' verb=GET modules=StaticFileModule test=True
+salt '*' iis_handler.set handler=Demo scope='{"site":"Demo Site","application":"/demo"}' settings='{"path":"*.demo","verb":["GET"],"modules":["StaticFileModule"]}' test=True
 ```
+
+`set` and `remove` return `result`, `changes` and `comment`. Nonempty changes
+include `identity` (handler and scope), with old/new pairs under `settings`
+for changed fields, `exists` for creation/removal and `clear_inherited` for
+an explicit inheritance change. A pending preview has a null result;
+a no-op succeeds with empty changes.
 
 ### File and inheritance boundaries
 

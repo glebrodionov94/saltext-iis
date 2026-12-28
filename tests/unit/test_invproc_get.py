@@ -22,7 +22,7 @@ class InventoryGet(TestCase):
 
     def test_worker_identity(self, run):
         run.return_value = {"items": [dict(WORKER, pid=42), dict(WORKER, commandLine="hidden")]}
-        self.assertEqual(iis_worker.get(pid=101), WORKER)
+        self.assertEqual(iis_worker.get(pid=101), {"pid": 101, "application_pool": "Web"})
         run.assert_called_once_with(a_worker.READ, {"apppool": None})
         self.assertIsNone(iis_worker.get(102))
 

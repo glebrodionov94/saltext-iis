@@ -1,6 +1,6 @@
 # IIS resource index
 
-API 0.6: 103 execution functions and 31 state functions. Follow a resource link for parameters, examples and limitations.
+API 0.7: 103 execution functions and 31 state functions. Follow a resource link for parameters, examples and limitations.
 
 | Module | Execution functions | State functions |
 | --- | --- | --- |
@@ -28,4 +28,4 @@ API 0.6: 103 execution functions and 31 state functions. Follow a resource link 
 
 [Windows qualification and limitations](qualification.md)
 
-[DSC parameter audit and Salt migration table](reference-audit.md)
+[Historical DSC parameter audit and Salt migration table](reference-audit.md)

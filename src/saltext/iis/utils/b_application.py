@@ -6,7 +6,7 @@ FIELDS = resources.APP_FIELDS
 
 
 def identity(name, site):
-    return {"site": resources.identifier(site), "name": resources.virtual_path(name)}
+    return {"site": resources.identifier(site), "name": resources.path(name)}
 
 
 _PROJECT = """

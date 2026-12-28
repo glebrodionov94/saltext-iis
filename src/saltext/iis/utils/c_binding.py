@@ -1,10 +1,10 @@
 """HTTP endpoint observations and ownership checks shared with certificate management."""
 
-import ipaddress
 import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
-from saltext.iis.utils import backend
+from saltext.iis.utils import backend, contract, endpoint as address
+from saltext.iis.utils.endpoint import parts
 
 # IIS binding flags, not HTTP.sys DefaultFlags or access-section sslFlags.
 # Central Certificate Store (2) requires a different ownership model.
@@ -20,7 +20,8 @@ $sites = @($sm.Sites | ForEach-Object { $_.Name })
 $items = @(foreach ($s in $sm.Sites) {
     foreach ($b in $s.Bindings) {
         if ($b.Protocol -in 'http','https') {
-            @{site=$s.Name; protocol=$b.Protocol; binding=$b.BindingInformation;
+            @{site=$s.Name; protocol=$b.Protocol.ToLowerInvariant(); native_protocol=$b.Protocol;
+              binding=$b.BindingInformation;
               ssl_flags=[int]$b.SslFlags}
         }
     }
@@ -65,7 +66,8 @@ if ($p.target_port) {
             if ($line -notmatch 'https?://') { continue }
             if ($line -notmatch $pattern) { throw 'Unrecognized URL registration' }
             if ([int]$Matches[1] -ne $p.target_port) { continue }
-            if ($kind -eq 'reserved' -or $Matches[0] -ne $expected -or
+            if ($kind -eq 'reserved' -or
+                ![string]::Equals($Matches[0], $expected, [StringComparison]::OrdinalIgnoreCase) -or
                 $sm.Sites[$p.site].State -ne 'Started' -or $seen) { $exclusive = $false }
             $seen++
         }
@@ -95,19 +97,32 @@ def observe(site, tls, *, read_only=False, **target):
         raise CommandExecutionError("Cannot establish exclusive HTTP.sys use of the port")
     try:
         names = [site_name(n).lower() for n in data["sites"]]
+        items = []
+        seen = set()
         for row in data["items"]:
-            if (row["site"].lower() not in names or row["protocol"] not in ("http", "https")
-                    or not isinstance(row["binding"], str) or type(row["ssl_flags"]) is not int):
+            owner = row["site"].lower()
+            if owner not in names or type(row["ssl_flags"]) is not int:
                 raise ValueError
+            value = address.project(row["protocol"], row["binding"])
+            # Unsupported masks (including CCS) exclude assignments, not identities.
+            key = (owner, *address.key(value))
+            if key in seen:
+                raise CommandExecutionError("Ambiguous IIS binding identity")
+            seen.add(key)
+            # Keep raw binding information and native_protocol for the commit guard.
+            items.append(dict(row, protocol=value["protocol"]))
+        for registration in data["ssl"]:
+            if not address.valid_host(registration.get("host_name", "")):
+                raise CommandExecutionError("Unsupported HTTP.sys host name")
     except (AttributeError, KeyError, TypeError, ValueError, SaltInvocationError):
         raise CommandExecutionError("Invalid IIS binding inventory") from None
     if site is not None and names.count(site.lower()) != 1:
         raise CommandExecutionError("Expected exactly one IIS site")
-    return data
+    return dict(data, items=items)
 
 
 def inventory(site):
-    return [r for r in observe(site, False, read_only=True)["items"]
+    return [project(r) for r in observe(site, False, read_only=True)["items"]
             if site is None or r["site"].lower() == site.lower()]
 
 # Repeat the inventory in the process about to commit. Do not rely solely on
@@ -123,7 +138,9 @@ foreach ($group in 'items','ssl','certs') {
     if ($before.Count -ne $current.Count) { throw 'Inventory changed' }
     for ($i=0; $i -lt $current.Count; $i++) {
         foreach ($key in $current[$i].Keys) {
-            if ([string]$current[$i][$key] -cne [string]$before[$i].$key) {
+            # Even -cne uses linguistic comparison (e.g. Kelvin sign = K).
+            if (![string]::Equals([string]$current[$i][$key], [string]$before[$i].$key,
+                                  [StringComparison]::Ordinal)) {
                 throw 'Inventory changed'
             }
         }
@@ -132,34 +149,18 @@ foreach ($group in 'items','ssl','certs') {
 """
 
 
-def endpoint(site, protocol, ip_address, port, host_header, ssl_flags=0):
+def endpoint(site, endpoint, settings=None, *, field="endpoint", https=False):
+    """Validate the complete public selector and build a private MWA row."""
     site_name(site)
-    if protocol not in ("http", "https"):
-        raise SaltInvocationError("protocol must be http or https")
-    if port is None:
-        port = 443 if protocol == "https" else 80
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise SaltInvocationError("port must be an integer from 1 to 65535")
-    if ip_address != "*":
-        if not isinstance(ip_address, str) or "%" in ip_address:
-            raise SaltInvocationError("Invalid IP address")
-        try:
-            addr = ipaddress.ip_address(ip_address)
-        except ValueError:
-            raise SaltInvocationError("Invalid IP address") from None
-        if addr.is_unspecified:
-            raise SaltInvocationError("Use * for an all-addresses binding")
-        else:
-            ip_address = f"[{addr}]" if addr.version == 6 else str(addr)
-    if not isinstance(host_header, str) or len(host_header) > 253 or (host_header and not all(
-            re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
-            for label in host_header.split("."))):
-        raise SaltInvocationError("Expected an ASCII DNS host header or an empty string")
+    binding = address.selector(endpoint, field, ("https",) if https else address.HTTP)
+    protocol = endpoint["protocol"]
+    host_header = endpoint["host_header"]
+    ssl_flags = contract.settings(settings, ("ssl_flags",)).get("ssl_flags", 0)
     if type(ssl_flags) is not int or ssl_flags & ~SUPPORTED or (ssl_flags and protocol != "https"):
-        raise SaltInvocationError("Unsupported HTTPS binding flags")
+        raise SaltInvocationError("Unsupported settings.ssl_flags")
     if ssl_flags & SNI and not sni_host(host_header):
-        raise SaltInvocationError("SNI requires a DNS host name")
-    return {"site": site, "protocol": protocol, "binding": f"{ip_address}:{port}:{host_header.lower()}",
+        raise SaltInvocationError(f"SNI requires a DNS name in {field}.host_header")
+    return {"site": site, "protocol": protocol, "binding": binding,
             "ssl_flags": ssl_flags}
 
 
@@ -173,28 +174,17 @@ def require_flags(data, row):
     if (type(available) is not int or available < 0 or flags & ~(available & SUPPORTED)
             or (flags and row["protocol"] != "https")):
         raise CommandExecutionError("Unsupported HTTPS binding flags on this server")
-    if flags & SNI and not sni_host(row["binding"].rsplit(":", 1)[1]):
+    if flags & SNI and not sni_host(parts(row["binding"])[2]):
         raise CommandExecutionError("SNI requires a DNS host name")
 
 
-def parts(binding):
-    ip, port, host = binding.rsplit(":", 2)
-    if ip.startswith("[") and ip.endswith("]"):
-        ip = ip[1:-1]
-    if not port.isdecimal() or not 1 <= int(port) <= 65535:
-        raise ValueError
-    if ip != "*":
-        addr = ipaddress.ip_address(ip)
-        ip = str(addr)
-    return ip, int(port), host.lower()
+def endpoint_key(row):
+    return address.key(address.project(row["protocol"], row["binding"]))
 
 
 def locate(data, selector):
-    try:
-        matches = [r for r in data["items"] if r["protocol"] == selector["protocol"]
-                   and parts(r["binding"]) == parts(selector["binding"])]
-    except ValueError:
-        raise CommandExecutionError("Malformed IIS endpoint") from None
+    key = endpoint_key(selector)
+    matches = [row for row in data["items"] if endpoint_key(row) == key]
     if len(matches) > 1 or (matches and matches[0]["site"].lower() != selector["site"].lower()):
         raise CommandExecutionError("Ambiguous endpoint or owned by another site")
     return matches[0] if matches else None
@@ -247,11 +237,24 @@ def free(data, row, exclude=None):
         raise CommandExecutionError("HTTP.sys registration exists; unbind separately first")
 
 
-def selector(site, protocol, binding):
-    if not isinstance(binding, str) or not re.fullmatch(
-            r"(?:\*|[0-9.]+|\[[0-9a-fA-F.:]*:[0-9a-fA-F.:]*\]):[0-9]{1,5}:[a-zA-Z0-9.-]*", binding):
-        raise SaltInvocationError("Expected IP:port:host binding information")
-    try:
-        return endpoint(site, protocol, *parts(binding))
-    except (ValueError, AttributeError):
-        raise SaltInvocationError("Expected IP:port:host binding information") from None
+def identity(row):
+    return {"site": row["site"], "endpoint": address.project(row["protocol"], row["binding"])}
+
+
+def project(row):
+    result = identity(row)
+    if "ssl_flags" in row:
+        result["settings"] = {"ssl_flags": row["ssl_flags"]}
+    return result
+
+
+def changes(old, new, *, flags=False):
+    delta = {"identity": identity(old or new)}
+    if not old or not new:
+        delta["exists"] = {"old": bool(old), "new": bool(new)}
+    elif endpoint_key(old) != endpoint_key(new):
+        delta["endpoint"] = {"old": delta["identity"]["endpoint"], "new": identity(new)["endpoint"]}
+    if new and (old and old["ssl_flags"] != new["ssl_flags"] or not old and flags):
+        delta["settings"] = {"ssl_flags": {"old": old["ssl_flags"] if old else None,
+                                           "new": new["ssl_flags"]}}
+    return delta

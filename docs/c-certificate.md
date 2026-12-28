@@ -5,41 +5,49 @@ reported by `IIS:\SslBindings`. This is not an inventory of the certificate
 store. With SNI bit 1 set, the key is host:port across addresses; without
 it the key is IP:port (`*` maps to 0.0.0.0). The provider must report SNI
 host and application ID. Central-store flags, unknown bits and fallback
-registrations are not exact matches. `managed` reports a matching application
+registrations are not exact matches. `meta.managed` reports a matching application
 ID only, not a guarantee of safe removal.
 
-`iis_certificate.get` selects one IIS HTTPS endpoint by site, IP, port and
-host header. It returns the same metadata as `list`, or `None` if the site,
+`iis_certificate.get` takes `site` and the complete [endpoint](c-binding.md)
+with `protocol: https`, `ip_address`, `port` and `host_header`. It returns the same metadata as `list`, or `None` if the site,
 endpoint or exact registration is absent. Ambiguous matches raise an error.
 
+Each row has `site`, `endpoint`, `settings` (`thumbprint` and `store`) and
+`meta` (`managed` and the observed IIS `ssl_flags`). Only `settings` describes
+the desired assignment. `list(site=...)` requires an existing site.
+
 `iis_certificate.test` checks the exact endpoint, 40-digit hexadecimal
-thumbprint and store (`My` by default, or `WebHosting`). The comparison
+`settings.thumbprint` and `settings.store` (`My` by default, or `WebHosting`). The comparison
 ignores case. A missing or different assignment returns `False`. A match
 does not imply ownership, certificate validity or permission to unbind.
+`test`, `bind` and `unbind` require `settings.thumbprint`. Both `null` and
+`{}` are invalid. Use `get` to check whether an assignment exists. On an
+existing assignment `bind` still requires ownership and a valid certificate.
+`unbind` checks the store too. Use `test=True` for a plan. `bind` and `unbind` return
+`result`, `changes`, `comment`; changes include `identity`, `exists` and
+`settings` with `old`/`new` values. No change yields `changes: {}`.
 
 ```bash
-salt '*' iis_certificate.test site=Demo port=8443 host_header=demo.example.org thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 store=My
-salt '*' iis_certificate.get site=Demo port=8443 host_header=demo.example.org
+salt '*' iis_certificate.test site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}' settings='{"thumbprint":"ABCDEF0123456789ABCDEF0123456789ABCDEF01","store":"My"}'
+salt '*' iis_certificate.get site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}'
 ```
 
 ```yaml
 demo-sni:
   iis_binding.present:
     - site: Demo
-    - protocol: https
-    - port: 8443
-    - host_header: demo.example.org
-    - ssl_flags: 1
+    - endpoint: {protocol: https, ip_address: '*', port: 8443, host_header: demo.example.org}
+    - settings: {ssl_flags: 1}
 
 demo-tls:
   iis_certificate.present:
     - site: Demo
-    - port: 8443
-    - host_header: demo.example.org
+    - endpoint: {protocol: https, ip_address: '*', port: 8443, host_header: demo.example.org}
     - require:
       - iis_binding: demo-sni
-    - thumbprint: "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
-    - store: My
+    - settings:
+        thumbprint: "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+        store: My
 ```
 
 ```bash

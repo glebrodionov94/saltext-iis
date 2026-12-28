@@ -22,33 +22,35 @@ def get():
 
         salt '*' iis_site_defaults.get
     """
+    return {"settings": _read()}
+
+
+def _read():
     row = _backend.run(_spec.READ, {})
     if not isinstance(row, dict):
         raise _errors.CommandExecutionError("IIS site defaults are unavailable")
     formats = {"W3c": "W3C", "Iis": "IIS", "Ncsa": "NCSA"}
-    return dict(row, log_format=formats.get(row.get("log_format"), row.get("log_format")))
+    values = {k: row[k] for k in _spec.FIELDS if k in row}
+    if not isinstance(values.get("log_format"), str):
+        raise _errors.CommandExecutionError("IIS site defaults are incomplete")
+    values["log_format"] = formats.get(values["log_format"], values["log_format"])
+    return values
 
 
-def test(
-    log_format=None, log_directory=None, trace_log_directory=None,
-    default_application_pool=None, allow_sub_dir_config=None,
-):
+def test(settings=None):
     """Return whether all specified server defaults match.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_site_defaults.test log_format=W3C
+        salt '*' iis_site_defaults.test settings='{"log_format":"W3C"}'
     """
-    desired = _resources.options(_spec.FIELDS, locals())
-    return not _resources.diff(get(), desired)
+    desired = _resources.options(_spec.FIELDS, settings)
+    return not _resources.diff(_read(), desired)
 
 
-def set_(
-    log_format=None, log_directory=None, trace_log_directory=None,
-    default_application_pool=None, allow_sub_dir_config=None, test=False,
-):
+def set_(settings=None, test=False):
     """Return verified changes to defaults, or preview without writing with test=True.
     Existing inheriting sites can be affected. Use W3C, IIS, NCSA or Custom.
 
@@ -56,7 +58,7 @@ def set_(
 
     .. code-block:: bash
 
-        salt '*' iis_site_defaults.set log_format=W3C test=True
+        salt '*' iis_site_defaults.set settings='{"log_format":"W3C"}' test=True
     """
-    desired = _resources.options(_spec.FIELDS, locals())
-    return _resources.apply({}, desired, get, _spec.WRITE, test)
+    desired = _resources.options(_spec.FIELDS, settings)
+    return _resources.apply({}, desired, _read, _spec.WRITE, test)

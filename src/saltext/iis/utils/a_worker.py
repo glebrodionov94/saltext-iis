@@ -24,5 +24,5 @@ def project(result, apppool):
                 or (apppool is not None and row["apppool"].casefold() != apppool.casefold())):
             raise CommandExecutionError("Unexpected IIS worker identity")
         seen.add(row["pid"])
-        rows.append({"pid": row["pid"], "apppool": row["apppool"]})
+        rows.append({"pid": row["pid"], "application_pool": row["apppool"]})
     return sorted(rows, key=lambda row: row["pid"])

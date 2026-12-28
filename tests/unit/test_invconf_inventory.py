@@ -13,7 +13,11 @@ class Inventory(TestCase):
         rows = [{"key": "TRACE", "local": False, "allowed": False},
                 {"key": "PUT", "local": True, "allowed": True}]
         run.return_value = rows
-        self.assertEqual(collection.list_("verbs", "Site/App"), rows)
+        scope = {"site": "Site", "application": "/App"}
+        self.assertEqual(collection.list_("verbs", scope), [
+            dict(scope=dict(scope, configuration_scope="apphost"), collection="verbs", key=row["key"],
+                 settings={"allowed": row["allowed"]}, meta={"view": "effective", "local": row["local"]})
+            for row in rows])
         run.assert_called_once()
         script, payload = run.call_args.args
         self.assertNotIn("CommitChanges", script)
@@ -22,7 +26,10 @@ class Inventory(TestCase):
                              ("hiddenSegments", [{"key": "bin", "local": False}]),
                              ("fileExtensions", [{"key": ".ini", "local": True, "allowed": False}])]:
             run.return_value = result
-            self.assertEqual(collection.list_(name), result)
+            self.assertEqual(collection.list_(name), [
+                dict(scope={"configuration_scope": "apphost"}, collection=name, key=row["key"],
+                     settings={k: v for k, v in row.items() if k not in ("key", "local")},
+                     meta={"view": "effective", "local": row["local"]}) for row in result])
 
     def test_collection_bad_response(self, run):
         row = {"key": "TRACE", "local": False, "allowed": False}
@@ -38,13 +45,17 @@ class Inventory(TestCase):
         policy = {"override_mode": "Inherit", "effective": "Deny", "locked": True}
         rows = [dict(policy, section=name) for name in sections]
         run.return_value = rows
-        self.assertEqual(delegation.list_("Site"), rows)
+        expected = [dict(scope={"site": "Site", "configuration_scope": "apphost"}, section=name,
+                         settings={"override_mode": "Deny"},
+                         meta={"view": "effective", "override_mode": "Inherit", "locked": True})
+                    for name in sections]
+        self.assertEqual(delegation.list_({"site": "Site"}), expected)
         run.assert_called_once()
         script, payload = run.call_args.args
         self.assertNotIn("CommitChanges", script)
         self.assertEqual(payload, {"sections": sections, "location": "Site"})
         run.return_value = policy
-        self.assertEqual(delegation.get(sections[0], "Site"), policy)
+        self.assertEqual(delegation.get(sections[0], {"site": "Site"}), expected[0])
 
     def test_delegation_bad_response(self, run):
         rows = [dict(section=name, override_mode="Inherit", effective="Allow", locked=False)

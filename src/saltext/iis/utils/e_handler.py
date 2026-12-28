@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, e_collection as collection, handler_scope
+from saltext.iis.utils import backend, contract, e_collection as collection, handler_scope
 
 _ATTRIBUTES = {
     "name": "name", "path": "path", "verb": "verb", "type": "type",
@@ -145,66 +145,66 @@ $true
 """
 
 
-def target(name, site, application=None, configuration_scope="apphost", clear_inherited=None):
-    return dict(scope_payload(site, application, configuration_scope, clear_inherited),
-                name=collection.text(name, "handler name"))
+def target(name, scope, clear_inherited=None):
+    return dict(scope_payload(scope, clear_inherited), name=collection.text(name, "handler"))
 
 
-def scope_payload(site, application=None, configuration_scope="apphost", clear_inherited=None):
-    return dict(site=collection.scope(site),
-                section="system.webServer/handlers", attributes=_ATTRIBUTES, enums=_ENUMS,
-                options=_OPTIONS, **handler_scope.scope(site, application, configuration_scope, clear_inherited))
+def scope_payload(scope, clear_inherited=None):
+    canonical = handler_scope.scope(scope, clear_inherited)
+    return dict(site=collection.scope(canonical.get("site")), scope=canonical,
+                application=canonical.get("application"), configuration_scope=canonical["configuration_scope"],
+                clear_inherited=clear_inherited is True, section="system.webServer/handlers",
+                attributes=_ATTRIBUTES, enums=_ENUMS, options=_OPTIONS)
 
 
 def verbs(value):
+    if isinstance(value, list) and any(isinstance(v, str) and "," in v for v in value):
+        raise SaltInvocationError("Invalid settings.verb")
     parts = value.split(",") if isinstance(value, str) else value
     if not isinstance(parts, (list, tuple)) or not parts:
-        raise SaltInvocationError("Expected a list or comma-separated HTTP verbs")
-    parts = [collection.text(v.strip() if isinstance(v, str) else v, "verb") for v in parts]
+        raise SaltInvocationError("Expected a list or comma-separated HTTP verbs in settings.verb")
+    parts = [collection.text(v.strip() if isinstance(v, str) else v, "settings.verb") for v in parts]
     if parts != ["*"] and any(not re.fullmatch("[A-Za-z][A-Za-z0-9_-]*", v) for v in parts):
-        raise SaltInvocationError("Invalid HTTP verb")
+        raise SaltInvocationError("Invalid settings.verb")
     if len(set(parts)) != len(parts):
-        raise SaltInvocationError("Duplicate HTTP verb")
+        raise SaltInvocationError("Duplicate settings.verb")
     return ",".join(parts)
 
 
-def option(key, value):
-    if not re.fullmatch(_OPTIONS[key], collection.text(value, key), re.ASCII | re.IGNORECASE):
-        raise SaltInvocationError(f"Unsupported handler {key}")
+def option(key, value, field=None):
+    label = f"settings.{field or key}"
+    if not re.fullmatch(_OPTIONS[key], collection.text(value, label), re.ASCII | re.IGNORECASE):
+        raise SaltInvocationError(f"Unsupported {label}")
     return value
 
 
-def processor(value):
-    return option("script_processor", value)
-
-
-def settings(name, path, verb, type_, modules, script_processor, pre_condition,
-             require_access, resource_type, allow_path_info, response_buffer_limit):
+def settings(name, values):
     result = {"name": name}
-    for key, value in zip(list(_ATTRIBUTES)[1:], (
-        path, verb, type_, modules, script_processor, pre_condition, require_access,
-        resource_type, allow_path_info, response_buffer_limit,
-    )):
-        if value is None:
-            continue
+    for key, value in contract.settings(values, _ATTRIBUTES.keys() - {"name"}).items():
         if key == "verb":
             value = verbs(value)
+        elif key == "modules":
+            if isinstance(value, list):
+                if not value or any(not isinstance(item, str) or "," in item for item in value):
+                    raise SaltInvocationError("Invalid settings.modules")
+                value = ",".join(value)
+            value = ",".join(collection.tokens(option(key, value)))
         elif key == "allow_path_info":
             if not isinstance(value, bool):
-                raise SaltInvocationError("Expected boolean allow_path_info")
+                raise SaltInvocationError("Expected boolean settings.allow_path_info")
         elif key == "response_buffer_limit":
             if type(value) is not int or not 0 <= value <= 4294967295:
-                raise SaltInvocationError("Expected unsigned 32-bit response_buffer_limit")
+                raise SaltInvocationError("Expected unsigned 32-bit settings.response_buffer_limit")
         elif key in _ENUMS:
             if value not in _ENUMS[key]:
-                raise SaltInvocationError(f"Invalid {key}")
+                raise SaltInvocationError(f"Invalid settings.{key}")
         elif value != "" or key not in ("type", "pre_condition", "script_processor"):
             option(key, value)
         result[key] = value
     return result
 
 
-def validate(row, payload):
+def validate(row, payload, *, fastcgi=False):
     fields = set(_ATTRIBUTES)
     if payload["site"] is not None:
         fields.add("_inherited")
@@ -219,14 +219,20 @@ def validate(row, payload):
         ))
     ):
         raise CommandExecutionError("Unexpected IIS handler")
-    if row is not None and (
-        any(row[k] not in options for k, options in _ENUMS.items())
-        or any(row[k] and not re.fullmatch(pattern, row[k], re.ASCII | re.IGNORECASE)
-               for k, pattern in _OPTIONS.items())
-    ):
+    if row is None:
+        return None
+    try:
+        # Enforce the input contract too: a regex alone misses empty lists
+        # and duplicate verbs. Check raw verb syntax before trimming tokens.
+        collection.text(row["name"], "handler")
+        option("verb", row["verb"])
+        settings(row["name"], {k: row[k] for k in _ATTRIBUTES if k != "name"})
+        if fastcgi and not row["script_processor"]:
+            raise SaltInvocationError("Missing FastCGI processor")
+    except SaltInvocationError:
         if payload.get("inventory"):
             return {"name": row["name"], "supported": False}
-        raise CommandExecutionError("Unsupported IIS handler option")
+        raise CommandExecutionError("Unsupported IIS handler option") from None
     return row
 
 
@@ -234,8 +240,21 @@ def read(payload):
     return observe(payload)["row"]
 
 
-def project(row):
+def _attributes(row):
     return None if row is None else {key: row[key] for key in _ATTRIBUTES}
+
+
+def project(row, scope):
+    if row is None:
+        return None
+    identity = {"handler": row["name"], "scope": scope}
+    if "supported" in row:
+        return collection.mapping(identity, row, None)
+    values = _attributes(row)
+    del values["name"]
+    for key in ("verb", "modules"):
+        values[key] = collection.tokens(values[key])
+    return collection.mapping(identity, row, values)
 
 
 def inventory_rows(snapshot):
@@ -252,18 +271,18 @@ def inventory_rows(snapshot):
         yield row
 
 
-def inventory(site, application, configuration_scope):
-    payload = dict(scope_payload(site, application, configuration_scope), name=None, inventory=True)
-    if configuration_scope == "web_config":
+def inventory(scope):
+    payload = dict(scope_payload(scope), name=None, inventory=True)
+    if payload["configuration_scope"] == "web_config":
         snapshot = handler_scope.web_inventory(payload)
     else:
-        scope = handler_scope.APPHOST if application else SITE_SCOPE
-        snapshot = backend.run(scope + _LIST, payload)
+        script = handler_scope.APPHOST if payload["application"] else SITE_SCOPE
+        snapshot = backend.run(script + _LIST, payload)
     result = []
     for row in inventory_rows(snapshot):
         if "supported" not in row:
             row = validate(row, dict(payload, name=row["name"]))
-        result.append(row if "supported" in row else project(row))
+        result.append(project(row, payload["scope"]))
     return result
 
 
@@ -275,8 +294,13 @@ def local_changes(row, changes):
 
 def plan(row, desired):
     if row is None and desired is not None and not {"path", "verb"} <= desired.keys():
-        raise SaltInvocationError("New handlers require path and verb")
-    return collection.diff(project(row), desired, ("script_processor",))
+        raise SaltInvocationError("New handlers require settings.path and settings.verb")
+    changes = collection.diff(_attributes(row), desired, ("script_processor",))
+    if row and desired:
+        for key in ("verb", "modules"):
+            if key in changes and collection.tokens(row[key]) == collection.tokens(desired[key]):
+                del changes[key]
+    return changes
 
 
 def observe(payload):
@@ -316,7 +340,7 @@ def apply(payload, desired, test):
             expected.update(neighbors=before["neighbors"], cleared=before["cleared"] or payload["clear_inherited"])
         values = {k: v["new"] for k, v in changes.items() if k in _ATTRIBUTES}
         if payload.get("configuration_scope") == "web_config":
-            expected["root"] = before["root"]
+            expected.update(root=before["root"], removals=before["removals"])
             return handler_scope.web_config(payload, before, None if desired is None else values)
         script = _APP_FIND + handler_scope.CLEAR if payload.get("application") else FIND
         return backend.run(script + UPDATE + COMMIT, dict(
@@ -329,4 +353,5 @@ def apply(payload, desired, test):
             raise CommandExecutionError("IIS changed handler inheritance or unrelated local handlers")
         return local_changes(snapshot["row"], _changes(payload, snapshot, desired))
 
-    return collection.reconcile(test, lambda: observe(payload), checked_plan, write)
+    identity = {"handler": payload["name"], "scope": payload["scope"]}
+    return collection.reconcile(test, lambda: observe(payload), checked_plan, write, identity)

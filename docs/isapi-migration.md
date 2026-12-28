@@ -1,6 +1,6 @@
 # Replacing ISAPI provisioning scripts
 
-Two independent resources replace two different IIS operations. `iis_handler.present` maps `Name`, `RequestPath`, `Verb`, `Modules`, `Executable`, `ResourceType`, `RequireAccess` to `handler`, `path`, `verb`, `modules`, `script_processor`, `resource_type`, `require_access`. Without `site` it targets the server. **Never install a global wildcard for an individual publication.** `iis_isapi_cgi.present` maps `Location`, `Allowed`, `Description` to `path`, `allowed`, `description`. Supply a real YAML boolean. Use Salt test mode instead of `cmd.script` and `-Test`.
+Two independent resources replace two different IIS operations. `iis_handler.present` maps `Name`, `RequestPath`, `Verb`, `Modules`, `Executable`, `ResourceType`, `RequireAccess` to `handler`, `path`, `verb`, `modules`, `script_processor`, `resource_type`, `require_access`. The mapping fields go under `settings` except `handler`. Without `scope.site` it targets the server. **Never install a global wildcard for an individual publication.** `iis_isapi_cgi.present` maps `Location`, `Allowed`, `Description` to `path`, `settings.allowed`, `settings.description`. Supply a real YAML boolean. Use Salt test mode instead of `cmd.script` and `-Test`.
 
 ## Existing application example
 
@@ -14,24 +14,27 @@ processor-installed:
 processor-policy:
   iis_isapi_cgi.present:
     - path: 'C:\Program Files (x86)\1cv8\8.5.1.1423\bin\wsisapi.dll'
-    - allowed: true
-    - description: '8.5.1.1423'
+    - settings:
+        allowed: true
+        description: '8.5.1.1423'
     - require:
       - file: processor-installed
 
 demo-publication:
   iis_handler.present:
     - handler: '1C Web Extension Demo'
-    - site: 'Demo Site'
-    - application: '/demo'
-    - configuration_scope: web_config
+    - scope:
+        site: 'Demo Site'
+        application: '/demo'
+        configuration_scope: web_config
     - clear_inherited: true
-    - path: '*'
-    - verb: '*'
-    - modules: IsapiModule
-    - script_processor: 'C:\Program Files (x86)\1cv8\8.5.1.1423\bin\wsisapi.dll'
-    - resource_type: Unspecified
-    - require_access: 'None'
+    - settings:
+        path: '*'
+        verb: ['*']
+        modules: [IsapiModule]
+        script_processor: 'C:\Program Files (x86)\1cv8\8.5.1.1423\bin\wsisapi.dll'
+        resource_type: Unspecified
+        require_access: 'None'
     - require:
       - iis_isapi_cgi: processor-policy
 ```

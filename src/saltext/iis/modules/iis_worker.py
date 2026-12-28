@@ -13,25 +13,25 @@ def __virtual__():
     return _backend.virtual(__virtualname__)
 
 
-def list_(apppool=None):
+def list_(application_pool=None):
     """
-    Return a list of pid/apppool dictionaries, optionally for one exact pool.
+    Return a list of pid/application_pool dictionaries, optionally for one exact pool.
     An idle or absent pool returns an empty list. No request data is read.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_worker.list apppool=Web
+        salt '*' iis_worker.list application_pool=Web
     """
-    if apppool is not None:
-        _pool.pool_name(apppool)
-    return _worker.project(_backend.run(_worker.READ, {"apppool": apppool}), apppool)
+    if application_pool is not None:
+        _pool.pool_name(application_pool)
+    return _worker.project(_backend.run(_worker.READ, {"apppool": application_pool}), application_pool)
 
 
 def get(pid):
     """
-    Return the current worker's pid and apppool, or None if absent.
+    Return the current worker's pid and application_pool, or None if absent.
     Supply a positive 32-bit unsigned integer. PIDs may be reused.
 
     CLI Example:

@@ -1,11 +1,17 @@
-"""Exercise the PowerShell writer on isolated objects; never load IIS."""
+"""Exercise the PowerShell writer on isolated objects; no live writes."""
 
 import base64
 import os
 import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+from unittest.mock import patch
 import unittest
 
-from saltext.iis.utils import a_pool
+from saltext.iis.modules import iis_apppool as pools
+from saltext.iis.modules import iis_apppool_defaults as defaults
+from saltext.iis.utils import a_defaults, a_pool, backend
 
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
@@ -145,3 +151,79 @@ if ($sm.commits) { exit 5 }
 exit 0
 """
         self._execute(fixture + a_pool.WRITE_SETTINGS + checks)
+
+
+@unittest.skipUnless(os.environ.get("SALTEXT_IIS_MAPPED") == "1", "requires opt-in and IIS MWA")
+class MappedPools(unittest.TestCase):
+    def test_explicit_and_inherited_values(self):
+        config = """<configuration>
+  <configSections>
+    <sectionGroup name="system.applicationHost">
+      <section name="applicationPools" allowDefinition="AppHostOnly" overrideModeDefault="Deny" />
+      <section name="sites" allowDefinition="AppHostOnly" overrideModeDefault="Deny" />
+    </sectionGroup>
+  </configSections>
+  <system.applicationHost>
+    <applicationPools>
+      <add name="{marker}" autoStart="true"><cpu limit="0" /></add>
+      <applicationPoolDefaults autoStart="true" queueLength="1300"><cpu limit="0" /></applicationPoolDefaults>
+    </applicationPools>
+    <sites />
+  </system.applicationHost>
+</configuration>"""
+        marker = "SaltPool" + uuid.uuid4().hex
+        mapped = r"""
+$sm.Dispose()
+$sm = [Microsoft.Web.Administration.ServerManager]::new([string]$p.fixture)
+if ($sm.ApplicationPools.Count -ne 1 -or $sm.ApplicationPools[0].Name -cne $p.marker) {
+    throw 'Not mapped'
+}
+"""
+        run = backend.run
+
+        def isolated(script, payload):
+            self.assertIn(script, (a_pool.READ_CONFIG, a_pool.READ_POOLS, a_pool.UPSERT,
+                                   a_defaults.READ, a_defaults.WRITE))
+            script = script.replace(
+                r'"$env:SystemRoot\System32\inetsrv\config\applicationHost.config"',
+                '[string]$p.fixture',
+            ).replace('$pool.State.ToString()', "'Stopped'")
+            return run(mapped + script, dict(payload, fixture=str(path), marker=marker))
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(backend, "run", isolated):
+            path = Path(folder) / "applicationHost.config"
+            path.write_text(config.format(marker=marker), encoding="utf-8")
+            initial = path.read_bytes()
+            row = pools.get(application_pool=marker)
+            self.assertEqual(row["settings"]["queue_length"], 1300)
+            self.assertEqual(row["meta"]["origins"]["queue_length"], "inherited")
+            self.assertEqual(row["meta"]["origins"]["auto_start"], "local")
+            settings = pools.get(marker, config_only=True)
+            self.assertEqual(settings, {"auto_start": True, "cpu": {"limit": 0}})
+            self.assertEqual(pools.set_(marker, settings, test=True)["changes"], {})
+            wanted = {"queue_length": 1500}
+            preview = pools.set_(marker, wanted, test=True)
+            self.assertIsNone(preview["result"])
+            self.assertEqual(initial, path.read_bytes())
+            self.assertEqual(pools.set_(marker, wanted)["changes"], preview["changes"])
+            self.assertEqual(pools.get(marker, config_only=True)["queue_length"], 1500)
+            self.assertEqual(pools.set_(marker, wanted)["changes"], {})
+
+            # Changing server defaults must preserve the local queue override.
+            policy = {"queue_length": 1600, "recycling": {"periodic_restart": {
+                "schedule": ["01:00:00"],
+            }}}
+            plan = defaults.set_(policy, test=True)
+            self.assertEqual(defaults.set_(policy)["changes"], plan["changes"])
+            self.assertTrue(defaults.test(policy))
+            self.assertEqual(defaults.set_(policy)["changes"], {})
+            self.assertTrue(pools.test(marker, wanted))
+            schedule = {"recycling": {"periodic_restart": {"schedule": ["01:00:00"]}}}
+            self.assertTrue(pools.test(marker, schedule))
+            schedule["recycling"]["periodic_restart"]["schedule"] = []
+            plan = pools.set_(marker, schedule, test=True)
+            self.assertIn("inheritance", plan["changes"])
+            self.assertEqual(pools.set_(marker, schedule)["changes"], plan["changes"])
+            self.assertEqual(pools.set_(marker, schedule)["changes"], {})
+            self.assertTrue(defaults.test(policy))
+            self.assertNotIn("recycling", pools.get(marker, config_only=True))

@@ -42,25 +42,27 @@ def loader(root):
 
 def fixtures(ex, site):
     row = ex["iis_site.get"](site)
-    require(row and row["name"] == site and row["state"] == "Stopped", "Expected stopped lab site")
-    require(row.get("server_auto_start") is False, "Disable lab site automatic startup")
-    require(row.get("bindings") and all(
-        item.get("protocol") in ("http", "https")
-        and re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}:[^:]*", item.get("information", ""))
-        for item in row["bindings"]
+    require(row and row["site"] == site and row["runtime_state"] == "Stopped", "Expected stopped lab site")
+    require(row["settings"].get("server_auto_start") is False, "Disable lab site automatic startup")
+    bindings = row["relations"].get("bindings")
+    require(bindings and all(
+        item.get("endpoint", {}).get("protocol") in ("http", "https")
+        and item["endpoint"].get("ip_address") in ("127.0.0.1", "::1")
+        and type(item["endpoint"].get("port")) is int and 1 <= item["endpoint"]["port"] <= 65535
+        for item in bindings
     ), "Use only explicit 127.0.0.1 or [::1] lab bindings")
     apps = ex["iis_application.list"](site)
-    require(sorted(app["name"] for app in apps) == list(APPS), "Expected only /one and /two")
+    require(sorted(app["path"] for app in apps) == list(APPS), "Expected only /one and /two")
     files = {}
     for app in apps:
-        directory = Path(app["physical_path"])
+        directory = Path(app["settings"]["physical_path"])
         require(directory.is_absolute() and len(directory.drive) == 2, "Expected local application")
         path = directory / "web.config"
         require(path.is_file() and path.resolve() == path and path.stat().st_nlink == 1,
                 "Expected dedicated web.config")
-        files[app["name"]] = path
+        files[app["path"]] = path
     require(len(set(files.values())) == 2, "Shared application directory")
-    require(Path(os.path.expandvars(row["physical_path"])).resolve() not in
+    require(Path(os.path.expandvars(row["settings"]["root_application"]["physical_path"])).resolve() not in
             {path.parent for path in files.values()}, "Shared site directory")
     return files
 
@@ -146,15 +148,15 @@ def main(root, site, restrictions):
             target, module = "apphost", "iis_isapi_cgi"
             args.update(path=dll)
             if present:
-                args.update(allowed=False, description=name)
+                args.update(settings=dict(allowed=False, description=name))
 
             def verify():
                 check_restriction(host, name, dll, present)
         else:
             target, module = app, "iis_handler"
-            args.update(site=site, application=app, configuration_scope="web_config")
+            args.update(handler=name, scope=dict(site=site, application=app, configuration_scope="web_config"))
             if present:
-                args.update(path="*", verb="*", modules="IsapiModule", script_processor=dll,
+                args.update(settings=dict(path="*", verb=["*"], modules=["IsapiModule"], script_processor=dll),
                             clear_inherited=True)
 
             def verify():

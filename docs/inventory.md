@@ -20,19 +20,27 @@ still traverses their parents but does not add parent sections to the result.
 
 | Section | Summary fields, in order | Meaning |
 | --- | --- | --- |
-| `sites` | `name`, `site_id`, `state`, `server_auto_start`, `application_pool` | Numeric IIS ID, runtime state, automatic startup flag and the pool of the `/` application, not the site default. The pool is null if there is no root application. |
-| `apppools` | `name`, `state`, `auto_start` | Pool name, runtime state and automatic startup flag. |
-| `applications` | `site`, `name`, `application_pool` | Site name, application path including `/`, and effective pool name. |
-| `virtual_directories` | `site`, `application`, `name`, `physical_path` | Site name, application path, directory path relative to the application (including `/`), and normalized Windows path. |
-| `bindings` | `site`, `protocol`, `binding` | Site name, lowercase protocol and IIS binding information, for example `*:80:`. Not limited to HTTP(S). |
-| `workers` | `pid`, `apppool` | Numeric worker PID and owning pool name. Idle pools may have no worker. |
-| `isapi_cgi` | `path`, `allowed` | Server restriction processor path and boolean permission, not an application handler mapping. |
+| `sites` | `site`, `site_id`, `runtime_state`, `settings.server_auto_start`, `settings.root_application.application_pool` | Numeric IIS ID, runtime state, automatic startup flag and the pool of the `/` application, not the site default. The pool is null if there is no root application. |
+| `apppools` | `application_pool`, `runtime_state`, `settings.auto_start` | Pool name, runtime state and automatic startup flag. |
+| `applications` | `site`, `path`, `settings.application_pool` | Site name, application path including `/`, and effective pool name. |
+| `virtual_directories` | `site`, `application`, `path`, `settings.physical_path` | Site name, application path, directory path relative to the application (including `/`), and normalized Windows path. |
+| `bindings` | `site`, `endpoint` | HTTP(S): protocol, ip_address, port and host_header. Other protocols have `meta` with supported=false, protocol and information instead. |
+| `workers` | `pid`, `application_pool` | Numeric worker PID and owning pool name. Idle pools may have no worker. |
+| `isapi_cgi` | `path`, `settings.allowed` | Server restriction processor path and boolean permission, not an application handler mapping. |
+
+HTTP(S) rows use the same [endpoint identity](c-binding.md) as site
+relationships, binding and certificate reads. Protocol and ASCII host names
+are lowercase; IPv6 addresses are compressed and unbracketed. Only literal
+`*` is an all-addresses binding. An explicit `0.0.0.0` or `[::]` in IIS,
+unsupported HTTP(S) host or duplicate endpoint on a site fails the selected
+inventory. `meta.supported: false` is for non-HTTP protocols only; do not
+use its `information` as an endpoint selector.
 
 Rows sort case-insensitively by the resource identity (parent keys first),
 or numerically by PID. Match `virtual_directories.(site, application)` to
-`applications.(site, name)`. To find the site document root, select the
-row where both `application` and `name` are `/`. Join `application_pool`
-and `workers.apppool` to `apppools.name` by name, ignoring case.
+`applications.(site, path)`. To find the site document root, select the
+row where both `application` and `path` are `/`. Join `application_pool`
+and `workers.application_pool` to `apppools.application_pool` by name, ignoring case.
 
 ## Limits and failure behavior
 
@@ -47,6 +55,6 @@ unsupported path or endpoint raises `CommandExecutionError` instead of
 returning partial data. Directory paths use the same Windows path rules as
 `iis_vdir`. ISAPI/CGI accepts local DLL/EXE paths under the same restrictions
 as `iis_isapi_cgi`; only leading `%SystemRoot%`, `%windir%`, `%SystemDrive%`,
-`%ProgramFiles%` and `%ProgramFiles(x86)%` are resolved. Binding information
+`%ProgramFiles%` and `%ProgramFiles(x86)%` are resolved. Non-HTTP binding information
 accepts letters, digits, underscores and `.*:+[]%-`, not URLs with credentials
 or query strings. To read unrelated sections, request just those names.

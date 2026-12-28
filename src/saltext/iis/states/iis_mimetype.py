@@ -9,8 +9,8 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def present(name, mime_type, extension=None, site=None):
-    """Map extension (defaults to name) to mime_type; inherited changes fail.
+def present(name, extension=None, scope=None, settings=None):
+    """Map extension (defaults to name) to settings.mime_type; inherited changes fail.
 
     No writes on convergence or preview; pending preview returns result None.
 
@@ -19,15 +19,16 @@ def present(name, mime_type, extension=None, site=None):
         example-mimetype:
           iis_mimetype.present:
             - extension: .webp
-            - mime_type: image/webp
+            - settings:
+                mime_type: image/webp
     """
     return _backend.state(
         name, __opts__, __salt__["iis_mimetype.set"],
-        extension=name if extension is None else extension, mime_type=mime_type, site=site,
+        extension=name if extension is None else extension, scope=scope, settings=settings,
     )
 
 
-def absent(name, extension=None, site=None):
+def absent(name, extension=None, scope=None):
     """Remove a local mapping by extension (defaults to name); inherited removals fail.
 
     No writes on convergence or preview; pending preview returns result None.
@@ -40,5 +41,5 @@ def absent(name, extension=None, site=None):
     """
     return _backend.state(
         name, __opts__, __salt__["iis_mimetype.remove"],
-        extension=name if extension is None else extension, site=site,
+        extension=name if extension is None else extension, scope=scope,
     )

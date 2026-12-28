@@ -3,7 +3,7 @@
 import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
-from saltext.iis.utils import a_worker, b_resources, backend, isapi_cgi
+from saltext.iis.utils import a_worker, b_resources, backend, endpoint, isapi_cgi
 
 _FIELDS = {
     "sites": ("name", "site_id", "state", "server_auto_start", "application_pool"),
@@ -141,10 +141,7 @@ def _project(key, rows):
             raise CommandExecutionError("Unexpected IIS inventory row")
         item = {field: row[field] for field in _FIELDS[key]}
         if key == "bindings":
-            if not (re.fullmatch(r"[\w.+-]+", item["protocol"])
-                    and re.fullmatch(r"[\w.*:+\[\]%-]+", item["binding"])):
-                raise CommandExecutionError("Unsupported IIS binding information")
-            item["protocol"] = item["protocol"].lower()
+            item["protocol"] = endpoint.protocol(item["protocol"])
         try:
             if key == "isapi_cgi":
                 isapi_cgi.selector(item["path"])
@@ -153,7 +150,34 @@ def _project(key, rows):
         except SaltInvocationError:
             raise CommandExecutionError("Unsupported IIS inventory path") from None
         identity = tuple(item[field].casefold() for field in _IDENTITY[key])
+        public = _summary(key, item)
+        if key == "bindings" and "endpoint" in public:
+            identity = (identity[0], *endpoint.key(public["endpoint"]))
         if identity in items:
             raise CommandExecutionError("Ambiguous IIS inventory identity")
-        items[identity] = item
+        items[identity] = public
     return [items[identity] for identity in sorted(items)]
+
+def _summary(key, row):
+    """Project validated provider fields into the same keys as scoped reads."""
+    if key == "sites":
+        return {"site": row["name"], "site_id": row["site_id"], "runtime_state": row["state"],
+                "settings": {"server_auto_start": row["server_auto_start"],
+                             "root_application": {"application_pool": row["application_pool"]}}}
+    if key == "apppools":
+        return {"application_pool": row["name"], "runtime_state": row["state"],
+                "settings": {"auto_start": row["auto_start"]}}
+    if key == "applications":
+        return {"site": row["site"], "path": row["name"],
+                "settings": {"application_pool": row["application_pool"]}}
+    if key == "virtual_directories":
+        return {"site": row["site"], "application": row["application"], "path": row["name"],
+                "settings": {"physical_path": row["physical_path"]}}
+    if key == "isapi_cgi":
+        return {"path": row["path"], "settings": {"allowed": row["allowed"]}}
+    if row["protocol"] not in endpoint.HTTP:
+        if not re.fullmatch(r"[\w.*:+\[\]%-]+", row["binding"]):
+            raise CommandExecutionError("Unsupported IIS binding information")
+        return {"site": row["site"], "meta": {"supported": False, "protocol": row["protocol"],
+                                                "information": row["binding"]}}
+    return {"site": row["site"], "endpoint": endpoint.project(row["protocol"], row["binding"])}

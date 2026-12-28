@@ -11,73 +11,83 @@ def __virtual__():
     return _backend.virtual(__virtualname__)
 
 
-def list_(site=None):
+def list_(scope=None):
     """Return FastCgiModule mappings in IIS order, or an empty list.
 
     Site results include inherited mappings. Supported rows include the
-    argument-free endpoint status. Unsupported mappings return only name
-    and supported=False. Unreferenced endpoints are not listed.
+    argument-free endpoint status. Unsupported mappings return only the key
+    and meta.supported=False, including rows with an empty processor path
+    or duplicate verbs. Unreferenced endpoints are not listed.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_module.list site=Example
+        salt '*' iis_module.list scope='{"site":"Example"}'
     """
-    return _resource.inventory(site)
+    return _resource.inventory(scope)
 
 
-def get(name, site=None):
+def get(module, scope=None):
     r"""Return FastCGI details or None; conflicting handler types raise.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_module.get name=Demo
+        salt '*' iis_module.get module=Demo
     """
-    return _resource.project(_resource.read(_resource.target(name, site)))
+    payload = _resource.target(module, scope)
+    return _resource.project(_resource.read(payload), payload["scope"])
 
 
-def test(name, path, request_path, verb, site=None, module_type="FastCgiModule"):
+def test(module, scope=None, settings=None):
     r"""Return whether the mapping and server endpoint both match.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_module.test name=Demo path='C:\Tools\demo.exe' request_path='*.demo' verb=GET
+        salt '*' iis_module.test module=Demo settings='{"path":"C:\\Tools\\demo.exe","request_path":"*.demo","verb":["GET"]}'
     """
-    desired = _resource.settings(name, path, request_path, verb, module_type)
-    payload = _resource.target(name, site, desired)
+    desired = _resource.settings(module, settings)
+    payload = _resource.target(module, scope, desired)
     return not _resource.plan(_resource.read(payload), desired)
 
 
-def set_(name, path, request_path, verb, site=None, module_type="FastCgiModule", test=False):
+def set_(module, scope=None, settings=None, test=False):
     r"""Return planned or verified changes. Path must not include arguments.
 
-    Inherited handlers are read-only, including endpoint repairs.
+    Inherited handlers are read-only, including endpoint repairs. Creation
+    needs settings.path, request_path and verb. Registering a missing
+    endpoint always requires an explicit settings.path.
+
+    Returns result, changes and comment. A pending preview has result None;
+    a no-op succeeds with empty changes.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_module.set name=Demo path='C:\Tools\demo.exe' request_path='*.demo' verb=GET test=True
+        salt '*' iis_module.set module=Demo settings='{"path":"C:\\Tools\\demo.exe","request_path":"*.demo","verb":["GET"]}' test=True
     """
-    desired = _resource.settings(name, path, request_path, verb, module_type)
-    payload = _resource.target(name, site, desired)
+    desired = _resource.settings(module, settings)
+    payload = _resource.target(module, scope, desired)
     return _resource.apply(payload, desired, test)
 
 
-def remove(name, site=None, test=False):
+def remove(module, scope=None, test=False):
     r"""Return handler removal changes only. Shared endpoints are retained.
 
     Removal of inherited mappings is refused.
 
+    Returns result, changes and comment. A pending preview has result None;
+    a no-op succeeds with empty changes.
+
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_module.remove name=Demo test=True
+        salt '*' iis_module.remove module=Demo test=True
     """
-    return _resource.apply(_resource.target(name, site), None, test)
+    return _resource.apply(_resource.target(module, scope), None, test)

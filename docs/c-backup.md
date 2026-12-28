@@ -1,7 +1,7 @@
 # Named IIS configuration backups
 
-Execution only, as in the proposed API. `iis_backup.list` returns manual
-backup names and directory creation times in UTC. Unlike win_iis, this omits
+Execution only. `iis_backup.list` returns manual
+backup names and ISO 8601 directory creation times in UTC. Unlike win_iis, this omits
 CFGHISTORY entries; WebAdministration can report localized strings for these.
 `iis_backup.get` matches a manual name case-insensitively using the naming
 rules below. It returns the same `{name, created_utc}` record or `None` if
@@ -14,6 +14,10 @@ salt '*' iis_backup.get name=Demo-001
 salt '*' iis_backup.create name=Demo-001 test=True
 salt '*' iis_backup.remove name=Demo-001 test=True
 ```
+
+Mutations return `result`, `changes`, `comment`. Preview with pending changes
+returns `result: null`; a no-op succeeds with `changes: {}`. Creation and
+removal report `changes.identity.name` and `changes.exists` (`old`/`new`).
 
 Use a unique name per snapshot: 1–100 ASCII letters, digits, dot, underscore
 or hyphen, starting with a letter or digit. No trailing dot, DOS device name,
@@ -41,8 +45,9 @@ Preview performs checks only, even with `confirm=True`. To apply, replace
 `test=True` with `confirm=True` after review. Both flags require actual booleans.
 Without explicit confirmation an apply is rejected. Each confirmed call invokes
 `Restore-WebConfiguration` once, even if the files already match. Do not put
-this in a recurring highstate. Preview and verified apply both return only
-`{"changes": {"restore": {"name": "Demo-001", "scope": "server"}}}`.
+this in a recurring highstate. Preview and verified apply both report
+`changes: {identity: {name: Demo-001}, action: restore}`. The scope is
+always the entire server.
 
 * Only a unique manual WebAdministration backup under the standard local
   `inetsrv\backup` directory is eligible. Restore requires **exactly**

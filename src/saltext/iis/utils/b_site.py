@@ -1,42 +1,79 @@
 """IIS website configuration, independent of binding reconciliation."""
 
-import ipaddress
-import re
-
-from salt.exceptions import SaltInvocationError
+from salt.exceptions import CommandExecutionError, SaltInvocationError
+from saltext.iis.utils import contract, endpoint
 from saltext.iis.utils import b_resources as resources
 
 
 def binding(value):
-    if not isinstance(value, dict) or set(value) - {"ip", "port", "host"}:
-        raise SaltInvocationError("binding accepts ip, port and optional host")
-    ip, port, host = value.get("ip"), value.get("port"), value.get("host", "")
-    if not isinstance(ip, str) or "%" in ip:
-        raise SaltInvocationError("Invalid binding IP")
-    if ip != "*":
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            raise SaltInvocationError("Invalid binding IP") from None
-        if addr.is_unspecified:
-            raise SaltInvocationError("Use * for an all-addresses binding")
-        ip = str(addr) if addr.version == 4 else f"[{addr}]"
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise SaltInvocationError("Invalid binding port")
-    if (not isinstance(host, str) or len(host) > 253 or host and not all(
-            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
-            for label in host.split("."))):
-        raise SaltInvocationError("Invalid HTTP host name")
-    return f"{ip}:{port}:{host.lower()}"
+    return endpoint.selector(value, "initial_binding", ("http",))
 
 
 def _site_id(value):
     if type(value) is not int or not 1 <= value <= 4294967295:
-        raise SaltInvocationError("Specify a positive 32-bit site ID")
+        raise SaltInvocationError("Specify a positive 32-bit site_id")
     return value
 
 
-FIELDS = dict(resources.APP_FIELDS, server_auto_start=resources.boolean, site_id=_site_id)
+ROOT = {k: resources.APP_FIELDS[k] for k in ("application_pool", "physical_path")}
+DEFAULTS = {k: v for k, v in resources.APP_FIELDS.items() if k not in ROOT}
+GROUPS = {"root_application": ROOT, "application_defaults": DEFAULTS}
+
+
+def desired(settings, site_id, initial_binding):
+    declared = contract.settings(settings, (*GROUPS, "server_auto_start"))
+    values = {}
+    for key, fields in GROUPS.items():
+        values.update(resources.options(fields, declared.pop(key, None), f"settings.{key}"))
+    values.update(resources.options({"server_auto_start": resources.boolean}, declared))
+    if site_id is not None:
+        values["site_id"] = _site_id(site_id)
+    values["binding"] = binding(initial_binding) if initial_binding is not None else None
+    return values
+
+
+def grouped(row):
+    result = {}
+    for key, fields in GROUPS.items():
+        values = {k: row[k] for k in fields if k in row}
+        if values:
+            result[key] = values
+    if "server_auto_start" in row:
+        result["server_auto_start"] = row["server_auto_start"]
+    return result
+
+
+def relations(rows):
+    if not isinstance(rows, list):
+        raise CommandExecutionError("Missing IIS site bindings")
+    bindings = []
+    seen = set()
+    for item in rows:
+        if not isinstance(item, dict):
+            raise CommandExecutionError("Invalid IIS site binding")
+        protocol = endpoint.protocol(item.get("protocol"))
+        if protocol in endpoint.HTTP:
+            value = endpoint.project(protocol, item.get("information"))
+            key = endpoint.key(value)
+            if key in seen:
+                raise CommandExecutionError("Ambiguous IIS site endpoint")
+            seen.add(key)
+            bindings.append({"endpoint": value})
+    return {"bindings": bindings}
+
+
+def changes(site, flat, creating):
+    if not flat:
+        return {}
+    result = {"identity": {"site": site}}
+    if creating:
+        result["exists"] = {"old": False, "new": True}
+        result["initial_binding"] = {"old": None, "new": endpoint.project("http", flat["binding"]["new"])}
+        if "site_id" in flat:
+            result["site_id"] = flat["site_id"]
+    result["settings"] = grouped(flat)
+    return result
+
 
 _PROJECT = """
 function Read-Site($s) {
@@ -75,8 +112,13 @@ foreach ($other in $sm.Sites) {
         if (!$endpoint.EndPoint.Port) { throw 'Invalid endpoint' }
         if ($endpoint.EndPoint.Port -ne $port) { continue }
         $address = [string]$endpoint.EndPoint.Address
+        # EndPoint.Address alone loses the distinction between * and an
+        # explicit unspecified address. Check the original IIS declaration.
+        $wildcard = $endpoint.BindingInformation.StartsWith('*:', [StringComparison]::Ordinal)
+        if (!$address -or (!$wildcard -and $address -in '0.0.0.0','::') -or
+            $endpoint.BindingInformation -cmatch '[^\x20-\x7e]') { throw 'Unsupported IIS endpoint' }
         if ($endpoint.Protocol -eq 'https' -or ($endpoint.Host -eq $hostname -and
-                ($ip -eq '*' -or $address -in '0.0.0.0','::',$ip))) {
+                ($ip -eq '*' -or $wildcard -or $address -eq $ip))) {
             throw 'Binding already in use'
         }
     }
@@ -148,7 +190,8 @@ OWNER = _OWNERSHIP + """
 @{name=$s.Name; site_id=$s.Id; owner=$owner; unsafe=$unsafe}
 """
 REMOVE = _OWNERSHIP + """
-if ($unsafe -or $s.Id -ne $p.site_id -or $owner -cne $p.owner) { throw 'Unsafe removal' }
+if ($unsafe -or $s.Id -ne $p.site_id -or
+    ![string]::Equals($owner, $p.owner, [StringComparison]::Ordinal)) { throw 'Unsafe removal' }
 $sm.Sites.Remove($s)
 $sm.CommitChanges()
 $true

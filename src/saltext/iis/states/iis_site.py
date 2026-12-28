@@ -9,11 +9,7 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def present(
-    name, physical_path=None, application_pool=None, enabled_protocols=None,
-    preload_enabled=None, service_auto_start_enabled=None, service_auto_start_provider=None,
-    site_id=None, server_auto_start=None, binding=None, site=None, runtime_state=None,
-):
+def present(name, site=None, settings=None, site_id=None, initial_binding=None, runtime_state=None):
     """Ensure the site configuration, previewing drift in test mode and skipping matches.
     Specify site to override the state ID. Binding applies only on creation.
     Optional runtime_state (Started or Stopped) never triggers a restart. Omit it
@@ -24,23 +20,18 @@ def present(
         local-demo:
           iis_site.present:
             - site: Lab
-            - physical_path: C:/Lab
-            - binding: {ip: 127.0.0.1, port: 18080}
-            - server_auto_start: false
+            - settings:
+                root_application: {physical_path: C:/Lab}
+                server_auto_start: false
+            - initial_binding: {protocol: http, ip_address: 127.0.0.1, port: 18080, host_header: ''}
             - runtime_state: Stopped
     """
     return _backend.state(
         name, __opts__, __salt__["iis_site.set"],
-        name=name if site is None else site,
-        physical_path=physical_path,
-        application_pool=application_pool,
-        enabled_protocols=enabled_protocols,
-        preload_enabled=preload_enabled,
-        service_auto_start_enabled=service_auto_start_enabled,
-        service_auto_start_provider=service_auto_start_provider,
+        site=name if site is None else site,
+        settings=settings,
         site_id=site_id,
-        server_auto_start=server_auto_start,
-        binding=binding,
+        initial_binding=initial_binding,
         runtime_state=runtime_state,
     )
 
@@ -56,5 +47,5 @@ def absent(name, site=None):
             - site: Lab
     """
     return _backend.state(
-        name, __opts__, __salt__["iis_site.remove"], name=name if site is None else site,
+        name, __opts__, __salt__["iis_site.remove"], site=name if site is None else site,
     )

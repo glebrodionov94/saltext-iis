@@ -46,11 +46,14 @@ class Backup(TestCase):
     def test_create_remove_repeat(self):
         self.run_ps.side_effect = [EMPTY, EMPTY, True, FULL, FULL, FULL, True, EMPTY, EMPTY]
         preview = api.create("Demo-001", test=True)
-        self.assertEqual(preview["changes"]["backup"], {"old": None, "new": "Demo-001"})
-        self.assertEqual(api.create("Demo-001"), preview)
-        self.assertEqual(api.create("demo-001"), {"changes": {}})
-        self.assertEqual(api.remove("demo-001")["changes"]["backup"], {"old": "Demo-001", "new": None})
-        self.assertEqual(api.remove("demo-001"), {"changes": {}})
+        self.assertIsNone(preview["result"])
+        self.assertEqual(preview["changes"], {"identity": {"name": "Demo-001"},
+                                               "exists": {"old": False, "new": True}})
+        self.assertEqual(api.create("Demo-001"), backend.outcome(preview["changes"], False))
+        self.assertEqual(api.create("demo-001"), backend.outcome({}, False))
+        self.assertEqual(api.remove("demo-001")["changes"], {
+            "identity": {"name": "Demo-001"}, "exists": {"old": True, "new": False}})
+        self.assertEqual(api.remove("demo-001"), backend.outcome({}, False))
         self.assertEqual(self.run_ps.call_count, 9)
 
     def test_invalid_names(self):
@@ -66,3 +69,9 @@ class Backup(TestCase):
         with self.assertRaises(CommandExecutionError):
             api.remove("Demo-001")
         self.assertEqual(self.run_ps.call_count, 5)
+
+    def test_require_utc_metadata(self):
+        for timestamp in (True, "yesterday", "2025-02-31T12:00:00Z", "2025-01-01T12:00:00"):
+            self.run_ps.return_value = {"items": [dict(ROW, created_utc=timestamp)]}
+            with self.assertRaises(CommandExecutionError):
+                api.get("Demo-001")

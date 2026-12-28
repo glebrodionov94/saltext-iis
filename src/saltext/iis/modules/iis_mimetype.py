@@ -11,22 +11,22 @@ def __virtual__():
     return _backend.virtual(__virtualname__)
 
 
-def list_(site=None):
+def list_(scope=None):
     """Return effective MIME mapping dictionaries or [] for an empty collection.
 
-    Omit site for server scope. A site includes inherited AppHost mappings.
+    Omit scope for the server. A site includes inherited AppHost mappings.
 
     CLI Example:
 
     .. code-block:: bash
 
         salt '*' iis_mimetype.list
-        salt '*' iis_mimetype.list site=Demo
+        salt '*' iis_mimetype.list scope='{"site":"Demo"}'
     """
-    return _resource.inventory(site)
+    return _resource.inventory(scope)
 
 
-def get(extension, site=None):
+def get(extension, scope=None):
     """Return the effective mapping dict or None when absent.
 
     CLI Example:
@@ -35,36 +35,46 @@ def get(extension, site=None):
 
         salt '*' iis_mimetype.get extension=.webp
     """
-    return _resource.read(_resource.target(extension, site))
+    payload = _resource.target(extension, scope)
+    return _resource.project(_resource.read(payload), payload["scope"])
 
 
-def test(extension, mime_type, site=None):
+def test(extension, scope=None, settings=None):
     """Return whether the effective mapping matches, ignoring case.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_mimetype.test extension=.webp mime_type=image/webp
+        salt '*' iis_mimetype.test extension=.webp settings='{"mime_type":"image/webp"}'
     """
-    desired = _resource.mapping(extension, mime_type)
-    return not _resource.plan(get(extension, site), desired)
+    desired = _resource.mapping(extension, settings)
+    payload = _resource.target(extension, scope)
+    return not _resource.plan(_resource.read(payload), desired)
 
 
-def set_(extension, mime_type, site=None, test=False):
+def set_(extension, scope=None, settings=None, test=False):
     """Return planned or verified mapping changes; server keys are read-only at sites.
+
+    Returns result, changes and comment. A pending preview has result None;
+    a no-op succeeds with empty changes.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_mimetype.set extension=.webp mime_type=image/webp test=True
+        salt '*' iis_mimetype.set extension=.webp settings='{"mime_type":"image/webp"}' test=True
     """
-    return _resource.apply(_resource.target(extension, site), _resource.mapping(extension, mime_type), test)
+    desired = _resource.mapping(extension, settings)
+    payload = _resource.target(extension, scope)
+    return _resource.apply(payload, desired, test)
 
 
-def remove(extension, site=None, test=False):
+def remove(extension, scope=None, test=False):
     """Return planned or verified removal changes, inherited removals fail.
+
+    Returns result, changes and comment. A pending preview has result None;
+    a no-op succeeds with empty changes.
 
     CLI Example:
 
@@ -72,4 +82,4 @@ def remove(extension, site=None, test=False):
 
         salt '*' iis_mimetype.remove extension=.webp test=True
     """
-    return _resource.apply(_resource.target(extension, site), None, test)
+    return _resource.apply(_resource.target(extension, scope), None, test)

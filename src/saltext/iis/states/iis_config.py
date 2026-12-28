@@ -9,7 +9,7 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def configured(name, section, attribute, value, location=None):
+def configured(name, section, attribute, value, scope=None):
     """Manage one effective flag or request limit in bytes.
 
     Test mode previews drift. Matching settings succeed without writes.
@@ -27,11 +27,11 @@ def configured(name, section, attribute, value, location=None):
         section=section,
         attribute=attribute,
         value=value,
-        location=location,
+        scope=scope,
     )
 
 
-def batch_configured(name, settings, location=None):
+def batch_configured(name, settings, scope=None):
     """Manage effective flags and unsigned 32-bit request limits.
 
     Test mode previews drift. Matching settings succeed without writes.
@@ -48,5 +48,5 @@ def batch_configured(name, settings, location=None):
     return _backend.state(
         name, __opts__, __salt__["iis_config.set_many"],
         settings=settings,
-        location=location,
+        scope=scope,
     )

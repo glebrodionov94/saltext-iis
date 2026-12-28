@@ -17,6 +17,24 @@ def check_test(test):
         raise SaltInvocationError("test must be a boolean")
 
 
+def outcome(changes, test):
+    """Return the public execution result for a verified change or plan."""
+    check_test(test)
+    if not isinstance(changes, dict):
+        raise CommandExecutionError("Invalid IIS changes")
+    comment = ("IIS configuration is already in the requested state." if not changes else
+               "IIS changes are planned." if test else "IIS changes applied.")
+    return {"result": None if test and changes else True, "changes": changes, "comment": comment}
+
+
+class RuntimeFailure(CommandExecutionError):
+    """An independently verified write preceded a failed runtime action."""
+
+    def __init__(self, changes):
+        super().__init__("IIS configuration verified; runtime action failed. Check current state.")
+        self.info = {"changes": changes}
+
+
 def state(name, opts, execute, /, **kwargs):
     """Isolate input and never echo exception data from IIS or invocation arguments."""
     ret = {"name": name, "result": False, "changes": {}, "comment": "IIS operation failed; verify current configuration before retrying."}
@@ -24,17 +42,21 @@ def state(name, opts, execute, /, **kwargs):
         preview = opts.get("test", False)
         check_test(preview)
         data = execute(test=preview, **copy.deepcopy(kwargs))
-        if not isinstance(data, dict) or set(data) != {"changes"} or not isinstance(data["changes"], dict):
+        if not isinstance(data, dict) or set(data) != {"changes", "result", "comment"} or not isinstance(data["changes"], dict):
             return ret
-        changes = data["changes"]
+        verified = outcome(data["changes"], preview)
+        if data["result"] is not verified["result"] or not isinstance(data["comment"], str):
+            return ret
+    except RuntimeFailure as exc:
+        if not preview:
+            ret.update(changes=exc.info["changes"], comment="IIS configured but runtime reconciliation failed.")
+        return ret
     except SaltInvocationError:
         ret["comment"] = "Invalid IIS arguments; check the resource documentation."
         return ret
     except Exception:
         return ret
-    ret.update(result=None if preview and changes else True, changes=changes)
-    ret["comment"] = ("IIS configuration is already in the requested state." if not changes else
-                      "IIS changes are planned." if preview else "IIS changes applied.")
+    ret.update(verified)
     return ret
 
 

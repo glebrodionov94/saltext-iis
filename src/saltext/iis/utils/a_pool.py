@@ -58,13 +58,59 @@ _SCHEDULE = "recycling.periodicRestart.schedule"
 _PATHS = (*_BOOL, *_NUMBERS, *_DURATIONS, *_CHOICES, *_FLAGS, _SCHEDULE,
           "CLRConfigFile", "managedRuntimeLoader")
 
+_PUBLIC = {
+    "CLRConfigFile": "clr_config_file",
+    "autoStart": "auto_start",
+    "cpu.action": "cpu.action",
+    "cpu.limit": "cpu.limit",
+    "cpu.resetInterval": "cpu.reset_interval",
+    "cpu.smpAffinitized": "cpu.smp_affinitized",
+    "cpu.smpProcessorAffinityMask": "cpu.smp_processor_affinity_mask",
+    "cpu.smpProcessorAffinityMask2": "cpu.smp_processor_affinity_mask_2",
+    "enable32BitAppOnWin64": "enable_32bit_app_on_win64",
+    "enableConfigurationOverride": "enable_configuration_override",
+    "failure.loadBalancerCapabilities": "failure.load_balancer_capabilities",
+    "failure.orphanWorkerProcess": "failure.orphan_worker_process",
+    "failure.rapidFailProtection": "failure.rapid_fail_protection",
+    "failure.rapidFailProtectionInterval": "failure.rapid_fail_protection_interval",
+    "failure.rapidFailProtectionMaxCrashes": "failure.rapid_fail_protection_max_crashes",
+    "managedPipelineMode": "managed_pipeline_mode",
+    "managedRuntimeLoader": "managed_runtime_loader",
+    "managedRuntimeVersion": "managed_runtime_version",
+    "passAnonymousToken": "pass_anonymous_token",
+    "processModel.identityType": "process_model.identity_type",
+    "processModel.idleTimeout": "process_model.idle_timeout",
+    "processModel.idleTimeoutAction": "process_model.idle_timeout_action",
+    "processModel.loadUserProfile": "process_model.load_user_profile",
+    "processModel.logEventOnProcessModel": "process_model.log_event_on_process_model",
+    "processModel.logonType": "process_model.logon_type",
+    "processModel.manualGroupMembership": "process_model.manual_group_membership",
+    "processModel.maxProcesses": "process_model.max_processes",
+    "processModel.pingInterval": "process_model.ping_interval",
+    "processModel.pingResponseTime": "process_model.ping_response_time",
+    "processModel.pingingEnabled": "process_model.pinging_enabled",
+    "processModel.setProfileEnvironment": "process_model.set_profile_environment",
+    "processModel.shutdownTimeLimit": "process_model.shutdown_time_limit",
+    "processModel.startupTimeLimit": "process_model.startup_time_limit",
+    "queueLength": "queue_length",
+    "recycling.disallowOverlappingRotation": "recycling.disallow_overlapping_rotation",
+    "recycling.disallowRotationOnConfigChange": "recycling.disallow_rotation_on_config_change",
+    "recycling.logEventOnRecycle": "recycling.log_event_on_recycle",
+    "recycling.periodicRestart.memory": "recycling.periodic_restart.memory",
+    "recycling.periodicRestart.privateMemory": "recycling.periodic_restart.private_memory",
+    "recycling.periodicRestart.requests": "recycling.periodic_restart.requests",
+    "recycling.periodicRestart.schedule": "recycling.periodic_restart.schedule",
+    "recycling.periodicRestart.time": "recycling.periodic_restart.time",
+    "startMode": "start_mode",
+}
+_NATIVE = {public: native for native, public in _PUBLIC.items()}
 
 def pool_name(name):
     """Reject unsafe and ambiguous selectors before contacting IIS."""
     if (not isinstance(name, str) or not name or name.strip() != name
             or len(name) > 64 or name.endswith(".")
             or re.search(r'[\\/:*?"<>|\x00-\x1f&=;,@\[\]+]', name)):
-        raise SaltInvocationError("Invalid IIS application pool name")
+        raise SaltInvocationError("Invalid IIS application_pool selector")
     return name
 
 
@@ -119,31 +165,9 @@ foreach ($site in $sm.Sites) {
 }
 """
 
-READ_POOLS = READ_SETTINGS + _REFERENCES + r"""
-function Read-Pool($pool) {
-    $apps = @()
-    if ($links.ContainsKey($pool.Name)) { $apps = $links[$pool.Name] }
-    return @{name=$pool.Name; state=$pool.State.ToString(); applications=$apps;
-             is_application_default=$defaults.ContainsKey($pool.Name);
-             settings=(Read-PoolSettings $pool)}
-}
-if ($null -eq $p.name) {
-    @{items=@(foreach ($pool in $sm.ApplicationPools) { Read-Pool $pool })}
-} else {
-    $pool = $sm.ApplicationPools[[string]$p.name]
-    if ($null -ne $pool) { Read-Pool $pool } else { @{absent=$true} }
-}
-"""
-
-
 # Read only literal pool attributes, not MWA effective values or merged collections.
 _CONFIG_PATHS = (*_BOOL, *_NUMBERS, *_DURATIONS, *_CHOICES, *_FLAGS)
-_LOCAL_XML = r"""
-$pool = $sm.ApplicationPools[[string]$p.name]
-if ($null -eq $pool) { return @{absent=$true} }
-if ($sm.GetRedirectionConfiguration().GetSection('configurationRedirection')['enabled']) {
-    throw 'Shared configuration is not supported'
-}
+_READ_XML = r"""
 $xml = [Xml.XmlDocument]::new()
 $xml.XmlResolver = $null
 $options = [Xml.XmlReaderSettings]::new()
@@ -152,7 +176,27 @@ $reader = [Xml.XmlReader]::Create("$env:SystemRoot\System32\inetsrv\config\appli
 try { $xml.Load($reader) } finally { $reader.Dispose() }
 """
 
-EXPLICIT_ATTRIBUTES = r"""
+_LOCAL_XML = r"""
+$pool = $sm.ApplicationPools[[string]$p.name]
+if ($null -eq $pool) { return @{absent=$true} }
+if ($sm.GetRedirectionConfiguration().GetSection('configurationRedirection')['enabled']) {
+    throw 'Shared configuration is not supported'
+}
+""" + _READ_XML
+
+_LITERAL = r"""
+function Read-Literal($node, $path) {
+    $parts = $path.Split('.')
+    for ($i=0; $i -lt $parts.Length-1; $i++) {
+        $node = $node.SelectSingleNode($parts[$i])
+        if ($null -eq $node) { return $null }
+    }
+    if ($node.HasAttribute($parts[-1])) { return $node.GetAttribute($parts[-1]) }
+    return $null
+}
+"""
+
+EXPLICIT_ATTRIBUTES = _LITERAL + r"""
 $sections = $xml.SelectNodes('/configuration/system.applicationHost/applicationPools')
 if ($sections.Count -ne 1 -or $sections[0].HasAttribute('configSource')) {
     throw 'Cannot identify local pool configuration'
@@ -163,21 +207,61 @@ $entries = @($sections[0].SelectNodes('add') | Where-Object {
 if ($entries.Count -ne 1) { throw 'Cannot identify local pool' }
 $explicit = @{}
 foreach ($path in $p.paths) {
-    $parts = $path.Split('.')
-    $node = $entries[0]
-    for ($i=0; $i -lt $parts.Length-1; $i++) {
-        $node = $node.SelectSingleNode($parts[$i])
-        if ($null -eq $node) { break }
-    }
-    if ($null -ne $node -and $node.HasAttribute($parts[-1])) {
-        $explicit[$path] = $node.GetAttribute($parts[-1])
-    }
+    $value = Read-Literal $entries[0] $path
+    if ($null -ne $value) { $explicit[$path] = $value }
 }
 @{name=$pool.Name; explicit=$explicit}
 """
 
 
 READ_CONFIG = _LOCAL_XML + EXPLICIT_ATTRIBUTES
+
+
+# IsInheritedFromDefaultValue is false even for values supplied by
+# applicationPoolDefaults. Index literal attributes once per inventory.
+_ORIGINS = _LITERAL + r"""
+$entries = @{}
+if (-not $sm.GetRedirectionConfiguration().GetSection('configurationRedirection')['enabled']) {
+""" + _READ_XML + r"""
+    $sections = $xml.SelectNodes('/configuration/system.applicationHost/applicationPools')
+    if ($sections.Count -eq 1 -and !$sections[0].HasAttribute('configSource')) {
+        foreach ($entry in $sections[0].SelectNodes('add')) {
+            $entries.Add($entry.GetAttribute('name'), $entry)
+        }
+    }
+}
+function Read-Origins($pool, $settings) {
+    $origins = @{}
+    $entry = $entries[$pool.Name]
+    if ($null -eq $entry -or $entry.GetAttribute('name') -cne $pool.Name) { return $origins }
+    foreach ($path in $settings.Keys) {
+        if ($path -eq 'recycling.periodicRestart.schedule') { continue }
+        if ($null -ne (Read-Literal $entry $path)) {
+            $origins[$path] = 'local'
+        } else {
+            $origins[$path] = 'inherited'
+        }
+    }
+    return $origins
+}
+"""
+
+READ_POOLS = READ_SETTINGS + _REFERENCES + _ORIGINS + r"""
+function Read-Pool($pool) {
+    $apps = @()
+    if ($links.ContainsKey($pool.Name)) { $apps = $links[$pool.Name] }
+    $settings = Read-PoolSettings $pool
+    return @{name=$pool.Name; state=$pool.State.ToString(); applications=$apps;
+             is_application_default=$defaults.ContainsKey($pool.Name);
+             settings=$settings; origins=(Read-Origins $pool $settings)}
+}
+if ($null -eq $p.name) {
+    @{items=@(foreach ($pool in $sm.ApplicationPools) { Read-Pool $pool })}
+} else {
+    $pool = $sm.ApplicationPools[[string]$p.name]
+    if ($null -ne $pool) { Read-Pool $pool } else { @{absent=$true} }
+}
+"""
 
 
 def config_settings(row, name):
@@ -208,7 +292,7 @@ def nested(settings):
     result = {}
     for key, value in settings.items():
         node = result
-        *parts, leaf = key.split(".")
+        *parts, leaf = _PUBLIC[key].split(".")
         for part in parts:
             node = node.setdefault(part, {})
         # Existing runtimes and durations may be outside the writable subset.
@@ -251,9 +335,19 @@ def project(row, name=None):
         if not isinstance(app, dict) or not all(isinstance(app.get(k), str) for k in ("site", "path")):
             raise CommandExecutionError("Unexpected IIS application reference")
         apps.append({"site": app["site"], "path": app["path"]})
-    return {"name": row["name"], "state": row["state"], "applications": apps,
-            "is_application_default": row["is_application_default"],
-            "settings": nested(row.get("settings"))}
+    settings = nested(row.get("settings"))
+    origins = row.get("origins", {})
+    if (not isinstance(origins, dict) or origins.keys() - row["settings"].keys()
+            or any(v not in ("local", "inherited", "unknown") for v in origins.values())):
+        raise CommandExecutionError("Unexpected IIS pool attribute origins")
+    return {
+        "application_pool": row["name"], "runtime_state": row["state"],
+        "relations": {"applications": apps, "is_application_default": row["is_application_default"]},
+        "settings": settings,
+        "meta": {"view": "effective", "origins": {
+            _PUBLIC[key]: origins.get(key, "unknown") for key in row["settings"]
+        }},
+    }
 
 
 def query(name, config_only=False):
@@ -304,13 +398,9 @@ def _normalize(key, value):
         if len(ordered) == len(value):
             return ordered
     if key == _SCHEDULE:
-        if value == "":
-            return []
         if isinstance(value, list):
             times = set()
             for item in value:
-                if item == "":
-                    continue
                 if not isinstance(item, str) or not re.fullmatch(
                     r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::00)?", item
                 ):
@@ -321,25 +411,29 @@ def _normalize(key, value):
     raise SaltInvocationError(f"Invalid IIS pool setting: {key}")
 
 
-def desired(settings, state=None):
+def desired(settings, runtime_state=None):
     """Validate the entire requested subset before even planning a change."""
-    if state not in (None, "Started", "Stopped"):
-        raise SaltInvocationError("Pool state must be Started or Stopped")
+    if runtime_state not in (None, "Started", "Stopped"):
+        raise SaltInvocationError("runtime_state must be Started or Stopped")
     result = {}
 
     def walk(mapping, prefix):
         if not isinstance(mapping, dict) or (prefix and not mapping):
-            raise SaltInvocationError("Expected nested IIS pool settings mapping")
+            raise SaltInvocationError(f"Expected a mapping at settings{prefix and '.' + prefix[:-1]}")
         for field, value in mapping.items():
             if not isinstance(field, str) or not field or "." in field:
                 raise SaltInvocationError("Invalid IIS pool settings key")
             key = prefix + field
-            if key in _PATHS:
-                result[key] = _normalize(key, value)
-            elif any(path.startswith(key + ".") for path in _PATHS):
+            if key in _NATIVE:
+                native = _NATIVE[key]
+                try:
+                    result[native] = _normalize(native, value)
+                except SaltInvocationError:
+                    raise SaltInvocationError(f"Invalid settings.{key}") from None
+            elif any(path.startswith(key + ".") for path in _NATIVE):
                 walk(value, key + ".")
             else:
-                raise SaltInvocationError("Unknown or sensitive IIS pool setting")
+                raise SaltInvocationError(f"Unknown or sensitive settings.{key}")
 
     if settings is not None:
         walk(settings, "")
@@ -352,13 +446,35 @@ def diff(current, wanted):
     for key, new in wanted.items():
         old = current
         if current is not None:
-            for field in key.split("."):
+            for field in _PUBLIC[key].split("."):
                 if not isinstance(old, dict) or field not in old:
                     raise CommandExecutionError("IIS did not return the requested pool field")
                 old = old[field]
         if type(old) is not type(new) or old != new:
             changes[key] = {"old": old, "new": new}
     return changes
+
+
+def settings_changes(changes, origins=None):
+    """Translate provider leaves without exposing the private commit payload."""
+    if not changes:
+        return {}
+    result = {"settings": {}}
+    for key, delta in changes.items():
+        path = _PUBLIC[key]
+        node = result["settings"]
+        *parts, leaf = path.split(".")
+        for part in parts:
+            node = node.setdefault(part, {})
+        node[leaf] = delta
+        if origins is None:
+            continue  # Server defaults have no parent pool.
+        if key == _SCHEDULE:
+            if delta["old"] is None or set(delta["old"]) - set(delta["new"]):
+                result["inheritance"] = {path: "may_suppress_inherited_times"}
+        elif origins.get(path) == "inherited":
+            result.setdefault("origins", {})[path] = {"old": "inherited", "new": "local"}
+    return result
 
 
 WRITE_SETTINGS = READ_SETTINGS + r"""

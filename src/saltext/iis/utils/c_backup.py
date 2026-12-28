@@ -1,6 +1,7 @@
 """Validate manual IIS backups and prepare private restore checks."""
 
 import re
+from datetime import datetime
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
@@ -42,6 +43,18 @@ if (!$found.Count) {
 """
 
 
+def _utc(value):
+    # Keep .NET's seventh fractional digit for the provider's stale-row check.
+    if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z", value):
+        return False
+    try:
+        datetime.fromisoformat(value[:19])
+    except ValueError:
+        return False
+    return True
+
+
 def inventory(data):
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise CommandExecutionError("IIS backup inventory unavailable")
@@ -50,7 +63,7 @@ def inventory(data):
     for row in data["items"]:
         if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
                 or not row["name"] or row["name"].casefold() in seen
-                or not isinstance(row.get("created_utc"), str) or not row["created_utc"]):
+                or not _utc(row.get("created_utc"))):
             raise CommandExecutionError("Invalid or ambiguous backup inventory")
         seen.add(row["name"].casefold())
         result.append({"name": row["name"], "created_utc": row["created_utc"]})

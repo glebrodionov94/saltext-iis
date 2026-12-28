@@ -12,7 +12,11 @@ def __virtual__():
 
 
 def get():
-    """Return the server site logging defaults as a dict.
+    """Return reusable server logging settings and diagnostic metadata.
+
+    Pass only ``settings`` to test or set. Inactive and empty options are
+    in ``meta.inactive``; unsupported values stay in ``meta.read_only``.
+    Omitted or empty settings request no changes, never a reset.
 
     CLI Example:
 
@@ -20,46 +24,35 @@ def get():
 
         salt '*' iis_logging.get
     """
-    return _resource.read()
+    return _resource.inventory(_resource.read())
 
 
-def test(
-    log_path=None, log_format=None, log_flags=None, log_period=None,
-    log_truncate_size=None, log_local_time_rollover=None, log_target_w3c=None,
-    enabled=None, log_custom_fields=None,
-):
+def test(settings=None):
     """Return whether all requested logging defaults match.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_logging.test log_period=Daily
+        salt '*' iis_logging.test settings='{"log_period":"Daily"}'
     """
-    desired = _resource.settings(
-        log_path, log_format, log_flags, log_period, log_truncate_size,
-        log_local_time_rollover, log_target_w3c, enabled, log_custom_fields,
-    )
-    return not _resource.plan(get(), desired)
+    desired = _resource.settings(settings)
+    return not _resource.plan(_resource.read(), desired)
 
 
-def set_(
-    log_path=None, log_format=None, log_flags=None, log_period=None,
-    log_truncate_size=None, log_local_time_rollover=None, log_target_w3c=None,
-    enabled=None, log_custom_fields=None, test=False,
-):
+def set_(settings=None, test=False):
     """Return planned or verified changes. Truncate size implies MaxSize.
 
     Only select non-sensitive sources; name checks cannot detect secret values.
+
+    Returns result, changes and comment. A pending preview has result None;
+    a no-op succeeds with empty changes.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_logging.set log_period=Daily test=True
+        salt '*' iis_logging.set settings='{"log_period":"Daily"}' test=True
     """
-    desired = _resource.settings(
-        log_path, log_format, log_flags, log_period, log_truncate_size,
-        log_local_time_rollover, log_target_w3c, enabled, log_custom_fields,
-    )
+    desired = _resource.settings(settings)
     return _resource.apply(desired, test)
