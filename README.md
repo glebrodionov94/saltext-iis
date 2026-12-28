@@ -2,7 +2,7 @@
 
 Salt execution modules and declarative states for Microsoft Internet Information Services on Windows. The extension runs on the IIS server. It uses Windows PowerShell and Microsoft.Web.Administration directly; neither DSC nor Salt's `win_iis` is called.
 
-**Version 0.6** The [API index](docs/api.md) lists 103 execution functions and 31 states. Function availability does not imply full parameter compatibility with DSC or `win_iis`. Review the resource-specific limitations before deploying.
+**Version 0.7 — breaking API.** Read the [migration guide](docs/migration-07.md) before upgrading. The [API index](docs/api.md) lists 103 execution functions and 31 states. Function availability does not imply full parameter compatibility with DSC or `win_iis`. Review the resource-specific limitations before deploying.
 
 ## Requirements
 
@@ -34,12 +34,12 @@ salt-call --local sys.state_doc iis_apppool.present
 ```yaml
 web-pool-policy:
   iis_apppool.present:
-    - pool: WebPool
+    - application_pool: WebPool
     - settings:
-        queueLength: 1500
+        queue_length: 1500
 ```
 
-For `web_pool.sls`, first run `salt-call --local state.apply web_pool test=True`. Inspect `changes` before applying without test mode. A changed state returns `result: null` during preview. A matching state returns `result: true` and empty `changes`. The execution equivalent is `salt-call --local iis_apppool.set name=WebPool 'settings={queueLength: 1500}' test=True`. Execution `.test` compares a desired configuration; the `test=True` argument previews a mutating operation.
+For `web_pool.sls`, first run `salt-call --local state.apply web_pool test=True`. Inspect `changes` before applying without test mode. A changed state returns `result: null` during preview. A matching state returns `result: true` and empty `changes`. The execution equivalent is `salt-call --local iis_apppool.set application_pool=WebPool 'settings={queue_length: 1500}' test=True`. Execution `.test` compares a desired configuration; the `test=True` argument previews a mutating operation.
 
 ## ISAPI publications
 

@@ -16,7 +16,7 @@ def __virtual__():
 def list_(site=None):
     """
     Return exact IIS to HTTP.sys matches, not private keys or certificate files.
-    The managed marker denotes this extension's application ID, not exclusivity.
+    The meta.managed marker denotes this extension's application ID, not exclusivity.
 
     CLI Example:
 
@@ -27,7 +27,7 @@ def list_(site=None):
     return _resource.inventory(site)
 
 
-def get(site, ip_address="*", port=443, host_header=""):
+def get(site, endpoint):
     """
     Return the exact HTTPS certificate assignment as shown by ``list``, or
     None if the site, binding or matching registration is absent. Ambiguous
@@ -37,27 +37,27 @@ def get(site, ip_address="*", port=443, host_header=""):
 
     .. code-block:: bash
 
-        salt '*' iis_certificate.get site=Demo port=8443 host_header=demo.example.org
+        salt '*' iis_certificate.get site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}'
     """
-    selector = _binding.endpoint(site, "https", ip_address, port, host_header)
+    selector = _binding.endpoint(site, endpoint, https=True)
     return _resource.lookup(selector)
 
 
-def test(site, thumbprint, store="My", ip_address="*", port=443, host_header=""):
+def test(site, endpoint, settings):
     """
     Return True only for an exact HTTPS assignment with this thumbprint and
-    store. Missing assignments return False. This does not check ownership,
-    certificate validity or private keys.
+    store (default My). Require settings.thumbprint. Missing assignments return
+    False. This does not check ownership, certificate validity or private keys.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_certificate.test site=Demo port=8443 thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01
+        salt '*' iis_certificate.test site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}' settings='{"thumbprint":"ABCDEF0123456789ABCDEF0123456789ABCDEF01","store":"My"}'
     """
-    cert = _resource.certificate(thumbprint, store)
-    current = get(site, ip_address, port, host_header)
-    return current is not None and all(current[key] == value for key, value in cert.items())
+    cert = _resource.certificate(settings)
+    current = get(site, endpoint)
+    return current is not None and all(current["settings"][key] == value for key, value in cert.items())
 
 
 _ADD = _binding.GUARD + _resource.CHECK + r"""
@@ -73,21 +73,22 @@ $true
 """
 
 
-def bind(site, thumbprint, store="My", ip_address="*", port=443, host_header="", test=False):
+def bind(site, endpoint, settings, test=False):
     """
     Register an installed LocalMachine certificate; return certificate changes.
-    Requires an existing HTTPS binding on a dedicated, unreserved port.
+    Requires settings.thumbprint and an existing HTTPS binding on a dedicated,
+    unreserved port.
     Uses the binding flags; never replaces a registration.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_certificate.bind site=Demo port=8443 thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 test=True
+        salt '*' iis_certificate.bind site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}' settings='{"thumbprint":"ABCDEF0123456789ABCDEF0123456789ABCDEF01","store":"My"}' test=True
     """
     _backend.check_test(test)
-    cert = _resource.certificate(thumbprint, store)
-    selector = _binding.endpoint(site, "https", ip_address, port, host_header)
+    cert = _resource.certificate(settings)
+    selector = _binding.endpoint(site, endpoint, https=True)
     with _backend.locked():
         row, current, payload = _resource.inspect_endpoint(selector)
         wanted = dict(row, **cert, managed=True)
@@ -96,13 +97,13 @@ def bind(site, thumbprint, store="My", ip_address="*", port=443, host_header="",
         if _backend.run(_resource.CHECK + "$valid", dict(cert, options=payload["options"])) is not True:
             raise _Error("Expected a currently valid machine certificate with a private key")
         if current:
-            return {"changes": {}}
+            return _backend.outcome({}, test)
         if not test:
             if _backend.run(_ADD, dict(payload, **cert)) is not True:
                 raise _Error("HTTP.sys did not confirm registration")
             if _resource.inspect_endpoint(selector)[1] != wanted:
                 raise _Error("HTTP.sys registration verification failed")
-        return {"changes": {"certificate": {"old": None, "new": wanted}}}
+        return _backend.outcome(_resource.changes(row, cert, True), test)
 
 _DELETE = _binding.GUARD + r"""
 $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
@@ -117,24 +118,25 @@ $true
 """
 
 
-def unbind(site, thumbprint, store="My", ip_address="*", port=443, host_header="", test=False):
+def unbind(site, endpoint, settings, test=False):
     """
     Remove only an exact extension-owned assignment and return its changes.
+    Require settings.thumbprint and match settings.store (default My).
     Keeps the HTTPS binding and certificate. Missing assignments are no-ops.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_certificate.unbind site=Demo port=8443 thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 test=True
+        salt '*' iis_certificate.unbind site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}' settings='{"thumbprint":"ABCDEF0123456789ABCDEF0123456789ABCDEF01","store":"My"}' test=True
     """
     _backend.check_test(test)
-    cert = _resource.certificate(thumbprint, store)
-    selector = _binding.endpoint(site, "https", ip_address, port, host_header)
+    cert = _resource.certificate(settings)
+    selector = _binding.endpoint(site, endpoint, https=True)
     with _backend.locked():
         row, current, payload = _resource.inspect_endpoint(selector)
         if not current:
-            return {"changes": {}}
+            return _backend.outcome({}, test)
         if current != dict(row, **cert, managed=True):
             raise _Error("Certificate or store mismatch; refusing removal")
         if not test:
@@ -143,4 +145,4 @@ def unbind(site, thumbprint, store="My", ip_address="*", port=443, host_header="
             after, registration, _ = _resource.inspect_endpoint(selector)
             if after != row or registration:
                 raise _Error("HTTP.sys removal verification failed")
-        return {"changes": {"certificate": {"old": current, "new": None}}}
+        return _backend.outcome(_resource.changes(row, cert, False), test)

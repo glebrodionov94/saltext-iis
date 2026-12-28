@@ -9,7 +9,7 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def present(name, path, allowed=None, description=None, group_id=None):
+def present(name, path, settings=None):
     r"""Ensure a restriction exists. Creation requires an explicit boolean allowed.
 
     Omitted attributes are preserved. No writes on convergence or preview;
@@ -20,11 +20,11 @@ def present(name, path, allowed=None, description=None, group_id=None):
         demo-restriction:
           iis_isapi_cgi.present:
             - path: 'C:\Demo\app.dll'
-            - allowed: false
+            - settings: {allowed: false}
     """
     return _backend.state(
         name, __opts__, __salt__["iis_isapi_cgi.set"], path=path,
-        allowed=allowed, description=description, group_id=group_id,
+        settings=settings,
     )
 
 

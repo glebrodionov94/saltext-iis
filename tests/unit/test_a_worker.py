@@ -11,11 +11,13 @@ from saltext.iis.utils import backend
 class WorkerTest(unittest.TestCase):
     @patch.object(backend, "run", create=True)
     def test_inventory(self, run):
-        expected = {"pid": 101, "apppool": "Web"}
-        run.return_value = {"items": [dict(expected, commandLine="hidden")]}
+        expected = {"pid": 101, "application_pool": "Web"}
+        run.return_value = {"items": [dict(pid=101, apppool="Web", commandLine="hidden")]}
         self.assertEqual(worker.list_(), [expected])
-        self.assertEqual(worker.list_(apppool="web"), [expected])
+        self.assertEqual(worker.list_(application_pool="web"), [expected])
         self.assertEqual(run.call_args.args[1], {"apppool": "web"})
+        self.assertEqual(worker.get(pid=101), expected)
+        self.assertIsNone(worker.get(pid=102))
         run.return_value = {"items": []}
         self.assertEqual(worker.list_("missing"), [])
 
@@ -36,9 +38,19 @@ class WorkerTest(unittest.TestCase):
         first = {"pid": 101, "apppool": "Web"}
         second = {"pid": 102, "apppool": "Web"}
         run.return_value = {"items": [second, first]}
-        self.assertEqual(worker.list_(), [first, second])
+        self.assertEqual(worker.list_(), [{"pid": pid, "application_pool": "Web"}
+                                          for pid in (101, 102)])
         for invalid in (dict(first, apppool="Other"), first, dict(first, pid=2**32),
                         dict(second, apppool=" ")):
             run.return_value = {"items": [first, invalid]}
             with self.assertRaises(CommandExecutionError):
                 worker.list_()
+
+    @patch.object(backend, "run", create=True)
+    def test_selector_validation(self, run):
+        for pid in (0, -1, True, 2**32, 1.0, "1234", None):
+            with self.assertRaises(SaltInvocationError):
+                worker.get(pid=pid)
+        with self.assertRaises(TypeError):
+            worker.list_(apppool="Web")
+        run.assert_not_called()

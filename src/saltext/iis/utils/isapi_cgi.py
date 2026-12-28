@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, e_collection as collection
+from saltext.iis.utils import backend, contract, e_collection as collection
 
 # A single local processor, never a command line or an environment expression.
 _PATH = re.compile(
@@ -52,11 +52,11 @@ def settings(allowed, description, group_id):
     values = {}
     if allowed is not None:
         if type(allowed) is not bool:
-            raise SaltInvocationError("allowed must be a boolean")
+            raise SaltInvocationError("settings.allowed must be a boolean")
         values["allowed"] = allowed
     for key, value in (("description", description), ("group_id", group_id)):
         if value is not None:
-            values[key] = collection.text(value, key) if value != "" else ""
+            values[key] = collection.text(value, f"settings.{key}") if value != "" else ""
     return values
 
 
@@ -124,7 +124,7 @@ def apply(path, values, test, existing_only=False):
         expected = None
         if values is not None:
             if before is None and "allowed" not in values:
-                raise SaltInvocationError("New restrictions require explicit allowed")
+                raise SaltInvocationError("New restrictions require explicit settings.allowed")
             expected = dict(before or {"path": path, "description": "", "group_id": ""}, **values)
         changes = collection.diff(before, expected)
         if changes and not test:
@@ -134,3 +134,28 @@ def apply(path, values, test, existing_only=False):
             if read(path) != expected:
                 raise CommandExecutionError("IIS restriction readback differs after commit")
         return {"changes": changes}
+
+
+def requested(values):
+    fields = contract.settings(values, ("allowed", "description", "group_id"))
+    return settings(fields.get("allowed"), fields.get("description"), fields.get("group_id"))
+
+
+def project(row):
+    if row is None:
+        return None
+    return {"path": row["path"], "settings": {k: row[k] for k in ("allowed", "description", "group_id")}}
+
+
+def changes(path, delta):
+    if not delta:
+        return {}
+    result = {"identity": {"path": path}}
+    if "path" in delta:
+        pair = delta["path"]
+        result["identity"]["path"] = pair["old"] or pair["new"]
+        result["exists"] = {"old": pair["old"] is not None, "new": pair["new"] is not None}
+        if pair["new"] is None:
+            return result
+    result["settings"] = {k: change for k, change in delta.items() if k != "path"}
+    return result

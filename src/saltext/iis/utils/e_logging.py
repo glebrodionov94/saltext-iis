@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, e_collection as collection
+from saltext.iis.utils import backend, contract, e_collection as collection
 
 _ATTRIBUTES = {
     "log_path": "directory", "log_format": "logFormat", "log_flags": "logExtFileFlags",
@@ -86,25 +86,30 @@ _SENSITIVE = re.compile(
 
 def _fields(values):
     if not isinstance(values, (list, tuple)) or not values:
-        raise SaltInvocationError("Expected a non-empty custom field list")
+        raise SaltInvocationError("Expected non-empty settings.log_custom_fields")
     seen = set()
     result = []
-    for value in values:
-        if not isinstance(value, dict) or value.keys() - {"log_field_name", "source_type", "source_name", "ensure"}:
-            raise SaltInvocationError("Invalid custom field")
-        name = collection.text(value.get("log_field_name"), "log_field_name")
+    for index, value in enumerate(values):
+        field = f"settings.log_custom_fields[{index}]"
+        if not isinstance(value, dict) or any(v is None for v in value.values()) or (
+            value.keys() - {"log_field_name", "source_type", "source_name", "ensure"}
+        ):
+            raise SaltInvocationError(f"Invalid {field}")
+        name = collection.text(value.get("log_field_name"), f"{field}.log_field_name")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name.lower() in seen:
-            raise SaltInvocationError("Invalid or repeated custom field name")
+            raise SaltInvocationError(f"Invalid or repeated {field}.log_field_name")
         seen.add(name.lower())
         ensure = value.get("ensure", "Present")
         if ensure == "Absent":
+            if value.keys() - {"log_field_name", "ensure"}:
+                raise SaltInvocationError(f"Unexpected source for absent {field}")
             result.append(dict(log_field_name=name, ensure=ensure))
             continue
-        source = collection.text(value.get("source_name"), "source_name")
+        source = collection.text(value.get("source_name"), f"{field}.source_name")
         if (ensure != "Present" or value.get("source_type") not in _SOURCES
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", source)
                 or _SENSITIVE.search(re.sub(r"[_.-]", "", source.lower()))):
-            raise SaltInvocationError("Invalid or sensitive custom field source")
+            raise SaltInvocationError(f"Invalid or sensitive source in {field}")
         result.append(dict(log_field_name=name, source_type=value["source_type"], source_name=source))
     return result
 
@@ -121,47 +126,48 @@ def _merge(current, fields):
     return list(result.values())
 
 
-def settings(log_path, log_format, log_flags, log_period, log_truncate_size,
-             log_local_time_rollover, log_target_w3c, enabled, log_custom_fields):
+def settings(values):
+    fields = contract.settings(values, _ATTRIBUTES.keys() | {"log_custom_fields"})
+    return _validate(**fields)
+
+
+def _validate(log_path=None, log_format=None, log_flags=None, log_period=None, log_truncate_size=None,
+              log_local_time_rollover=None, log_target_w3c=None, enabled=None, log_custom_fields=None):
     result = {}
     if log_path is not None:
-        if not re.fullmatch(r'(?i)(?:[a-z]:|%[a-z0-9_]+%)\\[^|"<>?*:]*', collection.text(log_path, "log_path")):
-            raise SaltInvocationError("Expected an absolute local log directory")
+        if not re.fullmatch(r'(?i)(?:[a-z]:|%[a-z0-9_]+%)\\[^|"<>?*:]*', collection.text(log_path, "settings.log_path")):
+            raise SaltInvocationError("Expected an absolute local directory in settings.log_path")
         result["log_path"] = log_path
     for key, value in (("log_local_time_rollover", log_local_time_rollover), ("enabled", enabled)):
         if value is not None:
             if not isinstance(value, bool):
-                raise SaltInvocationError(f"Expected boolean {key}")
+                raise SaltInvocationError(f"Expected boolean settings.{key}")
             result[key] = value
     if log_truncate_size is not None:
-        if isinstance(log_truncate_size, str) and re.fullmatch("[0-9]{1,10}", log_truncate_size):
-            log_truncate_size = int(log_truncate_size)
         if type(log_truncate_size) is not int or not 1048576 <= log_truncate_size <= 4294967295:
-            raise SaltInvocationError("log_truncate_size must be 1048576..4294967295 bytes")
+            raise SaltInvocationError("settings.log_truncate_size must be 1048576..4294967295 bytes")
         if log_period not in (None, "MaxSize"):
-            raise SaltInvocationError("Size-based rollover requires MaxSize")
+            raise SaltInvocationError("Size-based rollover requires settings.log_period=MaxSize")
         log_period = "MaxSize"
         result["log_truncate_size"] = log_truncate_size
     if log_flags is not None:
         if (not isinstance(log_flags, (list, tuple)) or not log_flags
                 or any(flag not in _FLAGS for flag in log_flags)
                 or len(set(log_flags)) != len(log_flags)):
-            raise SaltInvocationError("Expected distinct W3C logging flags")
+            raise SaltInvocationError("Expected distinct W3C flags in settings.log_flags")
         result["log_flags"] = [flag for flag in _FLAGS if flag in log_flags]
     if log_custom_fields is not None:
         result["log_custom_fields"] = _fields(log_custom_fields)
     adding_fields = any("source_type" in field for field in result.get("log_custom_fields", ()))
     if log_flags is not None or log_target_w3c is not None or adding_fields:
         if log_format not in (None, "W3C"):
-            raise SaltInvocationError("W3C logging options require W3C format")
+            raise SaltInvocationError("W3C logging options require settings.log_format=W3C")
         log_format = "W3C"
     for key, value in (("log_format", log_format), ("log_period", log_period), ("log_target_w3c", log_target_w3c)):
         if value is not None:
             if not value or value == "Custom" or value not in _ENUMS[key]:
-                raise SaltInvocationError(f"Invalid {key}")
+                raise SaltInvocationError(f"Invalid settings.{key}")
             result[key] = value
-    if not result:
-        raise SaltInvocationError("Supply at least one logging setting")
     return result
 
 
@@ -183,7 +189,8 @@ def read():
             raise ValueError
         fields = row["customFields"]
         if not isinstance(fields, list) or any(
-            not isinstance(f, dict) or f.get("source_type") not in _SOURCES
+            not isinstance(f, dict) or f.keys() != {"source_type", "source_name", "log_field_name"}
+            or f.get("source_type") not in _SOURCES
             or not isinstance(f.get("log_field_name"), str) or not isinstance(f.get("source_name"), str)
             for f in fields
         ) or len({f["log_field_name"].lower() for f in fields}) != len(fields):
@@ -192,6 +199,28 @@ def read():
         return result
     except (TypeError, IndexError, KeyError, ValueError):
         raise CommandExecutionError("Unexpected IIS log defaults") from None
+
+
+def inventory(row):
+    """Project a full reconciliation snapshot without turning dormant values into intent."""
+    writable = {}
+    inactive = {}
+    meta = {"view": "effective", "inactive": inactive}
+    for key, value in row.items():
+        if ((key == "log_truncate_size" and row["log_period"] != "MaxSize")
+                or (key in ("log_flags", "log_target_w3c", "log_custom_fields")
+                    and (row["log_format"] != "W3C" or not value))):
+            inactive[key] = value
+            continue
+        # Native IIS can contain values outside our write policy (e.g. UNC paths
+        # or sensitive sources). Never replay them or infer a replacement format.
+        try:
+            _validate(**{key: value})
+        except SaltInvocationError:
+            meta.setdefault("read_only", {})[key] = value
+        else:
+            writable[key] = value
+    return {"settings": writable, "meta": meta}
 
 
 def _encode(values):
@@ -221,4 +250,4 @@ def apply(desired, test):
                                         original=before["log_custom_fields"],
                                         fields=values.get("log_custom_fields", [])))
 
-    return collection.reconcile(test, read, lambda row: plan(row, desired), write)
+    return collection.reconcile(test, read, lambda row: plan(row, desired), write, identity={})

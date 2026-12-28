@@ -10,22 +10,23 @@ from xml.dom import minidom
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import b_resources, backend
+from saltext.iis.utils import b_resources, backend, contract
 
 
-def scope(site, application, configuration_scope, clear_inherited):
-    if configuration_scope not in ("apphost", "web_config"):
-        raise SaltInvocationError("Expected apphost or web_config")
+def scope(value, clear_inherited=None):
+    canonical = contract.scope(value, application=True, web_config=True)
+    site = canonical.get("site")
+    application = canonical.get("application")
+    configuration_scope = canonical["configuration_scope"]
     if clear_inherited is not None and type(clear_inherited) is not bool:
         raise SaltInvocationError("Expected boolean clear_inherited")
     if application is None:
         if configuration_scope != "apphost" or clear_inherited is not None:
             raise SaltInvocationError("Explicit site and application required")
-        return {}
+        return canonical
     if site is None or b_resources.virtual_path(application, root=True) != application:
         raise SaltInvocationError("Expected a site and absolute IIS application path")
-    return dict(application=application, configuration_scope=configuration_scope,
-                clear_inherited=clear_inherited is True)
+    return canonical
 
 
 _APPLICATION = """
@@ -257,6 +258,7 @@ def _parse(data, payload, defaults, rows=None):
     cleared = False
     entry = anchor = row = None
     local = {}
+    removals = {}
     for index, node in enumerate(children):
         _require(not node.namespaceURI and not _elements(node))
         if node.tagName == "clear":
@@ -266,8 +268,9 @@ def _parse(data, payload, defaults, rows=None):
         name = node.getAttribute("name")
         _require(name and node.tagName in ("add", "remove"))
         if node.tagName == "remove":
-            _require(not payload["clear_inherited"] or cleared)
-            _require(name != payload["name"])
+            # A remove may precede a replacement add, never follow it.
+            _require(name not in local and name not in removals)
+            removals[name] = node
             continue
         _require(name not in local)
         local[name] = node
@@ -280,7 +283,8 @@ def _parse(data, payload, defaults, rows=None):
             continue
         entry = node
         row = _local_row(entry, payload, defaults)
-    return handlers, entry, anchor, row, cleared, [name for name in local if name != payload["name"]]
+    neighbors = [name for name in local if name != payload["name"]]
+    return handlers, entry, anchor, row, cleared, neighbors, list(removals)
 
 
 def web_inventory(payload):
@@ -308,10 +312,15 @@ def web_config(payload, before=None, values=None):
     try:
         path = _path(info["root"])
         with _file(path, before is not None) as (data, fd):
-            handlers, entry, anchor, row, cleared, neighbors = _parse(data, payload, info["defaults"])
-            if payload.get("ensure_present") and info["collision"] and not (cleared or payload["clear_inherited"]):
-                raise ValueError("Inherited handler conflict")
-            snapshot = dict(row=row, cleared=cleared, neighbors=neighbors, root=path,
+            handlers, entry, anchor, row, cleared, neighbors, removals = _parse(data, payload, info["defaults"])
+            if payload.get("ensure_present"):
+                _require(not payload["clear_inherited"] or cleared or not removals)
+                if payload["name"] in removals:
+                    # Only an existing local replacement is ours to update.
+                    _require(entry is not None)
+                else:
+                    _require(not info["collision"] or cleared or payload["clear_inherited"])
+            snapshot = dict(row=row, cleared=cleared, neighbors=neighbors, removals=removals, root=path,
                             revision=None if data is None else hashlib.sha256(data).digest())
             if before is None:
                 return snapshot

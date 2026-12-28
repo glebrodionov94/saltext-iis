@@ -9,11 +9,9 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def present(
-    name, site, application="/", physical_path=None, allow_sub_dir_config=None, vdir=None,
-):
+def present(name, site, application, path=None, settings=None):
     """Ensure a non-root virtual directory. Preview drift in test mode; skip matches.
-    Specify vdir to override the state ID.
+    Specify path to override the state ID.
 
     .. code-block:: yaml
 
@@ -21,18 +19,17 @@ def present(
           iis_vdir.present:
             - site: Lab
             - application: /shop
-            - vdir: /assets
-            - physical_path: C:/Lab/content
+            - path: /assets
+            - settings: {physical_path: C:/Lab/content}
     """
     return _backend.state(
         name, __opts__, __salt__["iis_vdir.set"],
-        name=name if vdir is None else vdir, site=site, application=application,
-        physical_path=physical_path,
-        allow_sub_dir_config=allow_sub_dir_config,
+        path=name if path is None else path, site=site, application=application,
+        settings=settings,
     )
 
 
-def absent(name, site, application="/", vdir=None):
+def absent(name, site, application, path=None):
     """Remove a non-root virtual directory; preview in test mode, no-op if absent.
 
     .. code-block:: yaml
@@ -41,9 +38,9 @@ def absent(name, site, application="/", vdir=None):
           iis_vdir.absent:
             - site: Lab
             - application: /shop
-            - vdir: /assets
+            - path: /assets
     """
     return _backend.state(
         name, __opts__, __salt__["iis_vdir.remove"],
-        name=name if vdir is None else vdir, site=site, application=application,
+        path=name if path is None else path, site=site, application=application,
     )

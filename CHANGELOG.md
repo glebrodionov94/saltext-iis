@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7 — 2026-12-28
+
+- Breaking resource contract: named selectors, snake_case settings, structured endpoints and configuration scopes. No legacy schema mode.
+- Align execution and state changes, runtime state and inventory summaries. See [migration notes](docs/migration-07.md).
+
 ## 0.6 — 2026-12-28
 
 - Add server version, information, installed IIS features and selective inventory.

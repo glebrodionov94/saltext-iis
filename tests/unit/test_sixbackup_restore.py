@@ -35,8 +35,8 @@ class Restore(TestCase):
     def test_preview_never_includes_restore_or_secrets(self):
         self.provider.return_value = {"name": "Demo-001", "token": "A" * 64}
         for confirm in (False, True):
-            self.assertEqual(api.restore("demo-001", confirm, True),
-                             {"changes": {"restore": {"name": "Demo-001", "scope": "server"}}})
+            self.assertEqual(api.restore("demo-001", confirm=confirm, test=True),
+                             backend.outcome({"identity": {"name": "Demo-001"}, "action": "restore"}, True))
             script, payload = self.provider.call_args.args
             self.assertNotIn("Restore-WebConfiguration", script)
             self.assertEqual(payload, {"name": "demo-001"})
@@ -65,7 +65,7 @@ class Apply(TestCase):
             events.attach_mock(locked.return_value.__exit__, "exit")
             events.attach_mock(provider, "provider")
             result = api.restore("demo-001", confirm=True)
-            self.assertEqual(result, {"changes": {"restore": {"name": "Demo-001", "scope": "server"}}})
+            self.assertEqual(result, backend.outcome({"identity": {"name": "Demo-001"}, "action": "restore"}, False))
             self.assertEqual([call[0] for call in events.mock_calls],
                              ["provider", "enter", "provider", "provider", "exit"])
             _, write, verify = provider.call_args_list

@@ -71,44 +71,44 @@ class MappedTests(TestCase):
                          ["Parent", "StaticFile"])
 
     def test_handler_order(self):
-        options = dict(name="Demo", site=self.site, path="*.demo", verb="GET", modules="StaticFileModule")
+        options = dict(handler="Demo", scope=dict(site=self.site), settings=dict(path="*.demo", verb=["GET"], modules=["StaticFileModule"]))
         preview = iis_handler.set_(**options, test=True)
         self.assert_local(["Local"])
-        self.assertEqual(iis_handler.set_(**options), preview)
+        self.assertEqual(iis_handler.set_(**options)["changes"], preview["changes"])
         self.assert_local(["Local", "Demo"])
         self.assertFalse(iis_handler.set_(**options)["changes"])
-        self.assertTrue(iis_handler.set_("Demo", site=self.site, verb="POST")["changes"])
+        self.assertTrue(iis_handler.set_("Demo", scope=dict(site=self.site), settings=dict(verb=["POST"]))["changes"])
         self.assert_local(["Local", "Demo"])
-        self.assertTrue(iis_handler.remove("Demo", site=self.site)["changes"])
+        self.assertTrue(iis_handler.remove("Demo", scope=dict(site=self.site))["changes"])
         self.assert_local(["Local"])
 
     def test_case_distinct_site_handler(self):
         tree = ET.parse(self.file)
         tree.find("location/system.webServer/handlers/add").set("name", "parent")
         tree.write(self.file, encoding="utf-8")
-        self.assertEqual(iis_handler.get("parent", site=self.site)["path"], "*.local")
-        self.assertEqual(iis_handler.get("Parent", site=self.site)["path"], "*.parent")
-        preview = iis_handler.remove("parent", site=self.site, test=True)
+        self.assertEqual(iis_handler.get("parent", scope=dict(site=self.site))["settings"]["path"], "*.local")
+        self.assertEqual(iis_handler.get("Parent", scope=dict(site=self.site))["settings"]["path"], "*.parent")
+        preview = iis_handler.remove("parent", scope=dict(site=self.site), test=True)
         self.assertTrue(preview["changes"])
         self.assert_local(["parent"])
-        self.assertEqual(iis_handler.remove("parent", site=self.site), preview)
+        self.assertEqual(iis_handler.remove("parent", scope=dict(site=self.site))["changes"], preview["changes"])
         self.assert_local([])
-        options = dict(name="parent", site=self.site, path="*.local", verb="POST", modules="StaticFileModule")
+        options = dict(handler="parent", scope=dict(site=self.site), settings=dict(path="*.local", verb=["POST"], modules=["StaticFileModule"]))
         preview = iis_handler.set_(**options, test=True)
-        self.assertEqual(iis_handler.set_(**options), preview)
+        self.assertEqual(iis_handler.set_(**options)["changes"], preview["changes"])
         self.assert_local(["parent"])
-        self.assertEqual(iis_handler.get("Parent", site=self.site)["verb"], "GET")
+        self.assertEqual(iis_handler.get("Parent", scope=dict(site=self.site))["settings"]["verb"], ["GET"])
 
     def test_inherited_handler(self):
         data = self.file.read_bytes()
-        self.assertEqual(iis_handler.get("Parent", site=self.site)["verb"], "GET")
-        self.assertFalse(iis_handler.test("Parent", site=self.site, verb="POST"))
-        self.assertFalse(iis_handler.set_("Parent", site=self.site, verb="GET")["changes"])
+        self.assertEqual(iis_handler.get("Parent", scope=dict(site=self.site))["settings"]["verb"], ["GET"])
+        self.assertFalse(iis_handler.test("Parent", scope=dict(site=self.site), settings=dict(verb=["POST"])))
+        self.assertFalse(iis_handler.set_("Parent", scope=dict(site=self.site), settings=dict(verb=["GET"]))["changes"])
         for preview in (True, False):
             with self.assertRaises(CommandExecutionError):
-                iis_handler.set_("Parent", site=self.site, verb="POST", test=preview)
+                iis_handler.set_("Parent", scope=dict(site=self.site), settings=dict(verb=["POST"]), test=preview)
             with self.assertRaises(CommandExecutionError):
-                iis_handler.remove("Parent", site=self.site, test=preview)
+                iis_handler.remove("Parent", scope=dict(site=self.site), test=preview)
         self.assertEqual(self.file.read_bytes(), data)
         self.assertFalse(any("CommitChanges" in call.args[0] for call in self.calls.call_args_list))
 
@@ -117,72 +117,72 @@ class MappedTests(TestCase):
             '<add name="Local"', '<remove name="Parent" /><add name="Local"'
         )
         self.file.write_text(content, encoding="utf-8")
-        self.assertIsNone(iis_handler.get("Parent", site=self.site))
-        self.assertFalse(iis_handler.remove("Parent", site=self.site)["changes"])
+        self.assertIsNone(iis_handler.get("Parent", scope=dict(site=self.site)))
+        self.assertFalse(iis_handler.remove("Parent", scope=dict(site=self.site))["changes"])
         with self.assertRaises(CommandExecutionError):
-            iis_handler.set_("Parent", site=self.site, path="*.demo", verb="GET", test=True)
+            iis_handler.set_("Parent", scope=dict(site=self.site), settings=dict(path="*.demo", verb=["GET"]), test=True)
 
     def test_first_site_handler(self):
         tree = ET.parse(self.file)
         root = tree.getroot()
         root.remove(root.find("location"))
         tree.write(self.file)
-        iis_handler.set_("Demo", site=self.site, path="*.demo", verb="GET", modules="StaticFileModule")
+        iis_handler.set_("Demo", scope=dict(site=self.site), settings=dict(path="*.demo", verb=["GET"], modules=["StaticFileModule"]))
         self.assert_local(["Demo"])
-        iis_handler.set_("Parent", verb="POST")
-        self.assertEqual(iis_handler.get("Parent", site=self.site)["verb"], "POST")
+        iis_handler.set_("Parent", settings=dict(verb=["POST"]))
+        self.assertEqual(iis_handler.get("Parent", scope=dict(site=self.site))["settings"]["verb"], ["POST"])
 
     def test_mime_inheritance(self):
         data = self.file.read_bytes()
-        self.assertTrue(iis_mimetype.test(".parent", "text/plain", site=self.site))
-        self.assertFalse(iis_mimetype.set_(".PARENT", "text/plain", site=self.site)["changes"])
+        self.assertTrue(iis_mimetype.test(".parent", settings={"mime_type": "text/plain"}, scope=dict(site=self.site)))
+        self.assertFalse(iis_mimetype.set_(".PARENT", settings={"mime_type": "text/plain"}, scope=dict(site=self.site))["changes"])
         for preview in (True, False):
             with self.assertRaises(CommandExecutionError):
-                iis_mimetype.set_(".parent", "text/html", site=self.site, test=preview)
+                iis_mimetype.set_(".parent", settings={"mime_type": "text/html"}, scope=dict(site=self.site), test=preview)
             with self.assertRaises(CommandExecutionError):
-                iis_mimetype.remove(".parent", site=self.site, test=preview)
+                iis_mimetype.remove(".parent", scope=dict(site=self.site), test=preview)
         self.assertEqual(self.file.read_bytes(), data)
         self.assertFalse(any("CommitChanges" in call.args[0] for call in self.calls.call_args_list))
-        iis_mimetype.set_(".demo", "text/plain", site=self.site)
-        iis_mimetype.set_(".demo", "text/html", site=self.site)
+        iis_mimetype.set_(".demo", settings={"mime_type": "text/plain"}, scope=dict(site=self.site))
+        iis_mimetype.set_(".demo", settings={"mime_type": "text/html"}, scope=dict(site=self.site))
         local = ET.parse(self.file).find("location/system.webServer/staticContent")
         self.assertEqual([(node.tag, node.get("fileExtension")) for node in local],
                          [("mimeMap", ".demo")])
-        iis_mimetype.remove(".demo", site=self.site)
-        self.assertTrue(iis_mimetype.test(".parent", "text/plain", site=self.site))
+        iis_mimetype.remove(".demo", scope=dict(site=self.site))
+        self.assertTrue(iis_mimetype.test(".parent", settings={"mime_type": "text/plain"}, scope=dict(site=self.site)))
 
     def test_module_inheritance(self):
-        options = dict(name="Demo", path=r"C:\Program Files\Demo\processor.exe",
-                       request_path="*.demo", verb=["GET", "POST"])
-        preview = iis_module.set_(site=self.site, test=True, **options)
-        self.assertEqual(preview, iis_module.set_(site=self.site, **options))
+        options = dict(module="Demo", settings=dict(path=r"C:\Program Files\Demo\processor.exe",
+                       request_path="*.demo", verb=["GET", "POST"]))
+        preview = iis_module.set_(scope=dict(site=self.site), test=True, **options)
+        self.assertEqual(preview["changes"], iis_module.set_(scope=dict(site=self.site), **options)["changes"])
         self.assert_local(["Local", "Demo"])
-        self.assertFalse(iis_module.set_(site=self.site, **options)["changes"])
-        iis_module.remove("Demo", site=self.site)
+        self.assertFalse(iis_module.set_(scope=dict(site=self.site), **options)["changes"])
+        iis_module.remove("Demo", scope=dict(site=self.site))
         self.assert_local(["Local"])
         iis_module.set_(**options)
         data = self.file.read_bytes()
-        self.assertTrue(iis_module.test(site=self.site, **options))
-        self.assertFalse(iis_module.set_(site=self.site, **options)["changes"])
+        self.assertTrue(iis_module.test(scope=dict(site=self.site), **options))
+        self.assertFalse(iis_module.set_(scope=dict(site=self.site), **options)["changes"])
         for preview in (True, False):
             with self.assertRaises(CommandExecutionError):
-                iis_module.remove("Demo", site=self.site, test=preview)
+                iis_module.remove("Demo", scope=dict(site=self.site), test=preview)
             with self.assertRaises(CommandExecutionError):
-                iis_module.set_(site=self.site, test=preview,
-                                **dict(options, path=r"C:\Tools\new.exe"))
+                iis_module.set_(scope=dict(site=self.site), test=preview,
+                                module="Demo", settings=dict(options["settings"], path=r"C:\Tools\new.exe"))
         self.assertEqual(data, self.file.read_bytes())
 
     def test_logging_custom_fields(self):
         trace = dict(log_field_name="trace", source_type="RequestHeader", source_name="X-Trace")
         options = dict(log_custom_fields=[trace], log_flags=["Host", "Date"],
                        log_truncate_size=4294967295, log_target_w3c="File,ETW")
-        preview = iis_logging.set_(test=True, **options)
-        self.assertEqual(preview, iis_logging.set_(**options))
-        self.assertFalse(iis_logging.set_(**options)["changes"])
-        self.assertTrue(iis_logging.test(**options))
-        self.assertEqual(iis_logging.get()["log_custom_fields"], [trace])
-        iis_logging.set_(log_custom_fields=[dict(log_field_name="trace", ensure="Absent")])
-        self.assertEqual(iis_logging.get()["log_custom_fields"], [])
+        preview = iis_logging.set_(test=True, settings=options)
+        self.assertEqual(preview["changes"], iis_logging.set_(settings=options)["changes"])
+        self.assertFalse(iis_logging.set_(settings=options)["changes"])
+        self.assertTrue(iis_logging.test(settings=options))
+        self.assertEqual(iis_logging.get()["settings"]["log_custom_fields"], [trace])
+        iis_logging.set_(settings=dict(log_custom_fields=[dict(log_field_name="trace", ensure="Absent")]))
+        self.assertEqual(iis_logging.get()["meta"]["inactive"]["log_custom_fields"], [])
 
     def test_handler_option_guard_at_provider(self):
         tree = ET.parse(self.file)
@@ -192,7 +192,7 @@ class MappedTests(TestCase):
         data = self.file.read_bytes()
         for call in (iis_handler.get, iis_handler.remove):
             with self.assertRaises(CommandExecutionError) as error:
-                call("Local", site=self.site)
+                call("Local", scope=dict(site=self.site))
             self.assertNotIn("canary", str(error.exception))
         self.assertEqual(self.file.read_bytes(), data)
         self.assertFalse(any("CommitChanges" in call.args[0] for call in self.calls.call_args_list))

@@ -1,6 +1,6 @@
 """Manage individual IIS HTTP and HTTPS endpoints, independently of certificates."""
 
-from salt.exceptions import CommandExecutionError as _Error
+from salt.exceptions import CommandExecutionError as _Error, SaltInvocationError as _Invalid
 from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import c_binding as _resource
 
@@ -25,45 +25,45 @@ def list_(site=None):
     return _resource.inventory(site)
 
 
-def get(site, protocol="http", ip_address="*", port=None, host_header=""):
+def get(site, endpoint):
     """
     Return one binding as shown by ``list``, or None if the site or binding
-    is absent. The default port is 80 for HTTP and 443 for HTTPS. The IP
+    is absent. Specify all four endpoint fields. The IP
     address ``*`` selects only the all-addresses binding. Ambiguity is an error.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_binding.get site=Demo protocol=https host_header=demo.example.org
+        salt '*' iis_binding.get site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}'
     """
-    selector = _resource.endpoint(site, protocol, ip_address, port, host_header)
+    selector = _resource.endpoint(site, endpoint)
     row, _ = _resource.lookup(selector, tls=False)
-    return row
+    return _resource.project(row) if row else None
 
 
-def test(site, protocol="http", ip_address="*", port=None, host_header="", ssl_flags=None):
+def test(site, endpoint, settings=None):
     """
     Return True if this exact endpoint exists and any supplied SSL mask matches.
-    Omit ssl_flags to ignore the mask. Missing sites and endpoints return False.
+    Omit settings.ssl_flags to ignore the mask. Missing sites and endpoints return False.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_binding.test site=Demo protocol=https host_header=demo.example.org ssl_flags=1
+        salt '*' iis_binding.test site=Demo endpoint='{"protocol":"https","ip_address":"*","port":8443,"host_header":"demo.example.org"}' settings='{"ssl_flags":1}'
     """
-    selector = _resource.endpoint(site, protocol, ip_address, port, host_header,
-                                  0 if ssl_flags is None else ssl_flags)
+    selector = _resource.endpoint(site, endpoint, settings)
     row, _ = _resource.lookup(selector, tls=False)
-    return row is not None and (ssl_flags is None or row["ssl_flags"] == ssl_flags)
+    return row is not None and (not settings or row["ssl_flags"] == selector["ssl_flags"])
 
 
 _WRITE = _resource.GUARD + r"""
 $bindings = $sm.Sites[$p.site].Bindings
 if ($null -ne $p.old) {
     $found = @($bindings | Where-Object {
-        $_.Protocol -eq $p.old.protocol -and $_.BindingInformation -ceq $p.old.binding
+        [string]::Equals($_.Protocol, $p.old.protocol, [StringComparison]::OrdinalIgnoreCase) -and
+        [string]::Equals($_.BindingInformation, $p.old.binding, [StringComparison]::Ordinal)
     })
     if ($found.Count -ne 1) { throw 'Expected a unique binding' }
     $row = $found[0]
@@ -78,9 +78,9 @@ $true
 """
 
 
-def _change(data, old, new, test):
+def _change(data, old, new, test, *, flags=False):
     if old == new:
-        return {"changes": {}}
+        return _backend.outcome({}, test)
     if old:
         _resource.require_flags(data, old)
         _resource.free(data, old)
@@ -106,13 +106,13 @@ def _change(data, old, new, test):
             _resource.free(after, old, actual)
         if actual:
             _resource.free(after, actual)
-    return {"changes": {"binding": {"old": old, "new": new}}}
+    return _backend.outcome(_resource.changes(old, new, flags=flags), test)
 
 
-def create(site, protocol="http", ip_address="*", port=None, host_header="", ssl_flags=None, test=False):
+def create(site, endpoint, settings=None, test=False):
     """
     Ensure an endpoint exists. Return binding changes, empty on repeat.
-    Omitted ssl_flags defaults to zero on creation and preserves existing flags.
+    Omitted settings.ssl_flags defaults to zero on creation and preserves existing flags.
     HTTPS changes require a dedicated port without a certificate. Bit 1 is SNI;
     bits 4/8/16/32/64 disable HTTP/2, OCSP stapling, QUIC, TLS 1.3 over TCP
     or legacy TLS respectively, subject to installed IIS support.
@@ -121,66 +121,64 @@ def create(site, protocol="http", ip_address="*", port=None, host_header="", ssl
 
     .. code-block:: bash
 
-        salt '*' iis_binding.create site=Demo port=8080 test=True
+        salt '*' iis_binding.create site=Demo endpoint='{"protocol":"http","ip_address":"*","port":8080,"host_header":""}' test=True
     """
     _backend.check_test(test)
-    row = _resource.endpoint(site, protocol, ip_address, port, host_header,
-                             0 if ssl_flags is None else ssl_flags)
+    row = _resource.endpoint(site, endpoint, settings)
+    flags = bool(settings)
     with _backend.locked():
         data = _resource.observe(site, True)
         old = _resource.locate(data, row)
         if old:
-            row = old if ssl_flags is None else dict(old, ssl_flags=ssl_flags)
-        return _change(data, old, row, test)
+            row = dict(old, ssl_flags=row["ssl_flags"]) if flags else old
+        return _change(data, old, row, test, flags=flags)
 
 
-def set_(site, protocol="http", ip_address="*", port=None, host_header="", ssl_flags=None, test=False):
+def set_(site, endpoint, settings=None, test=False):
     """
     Ensure the exact endpoint as in ``create``. Return planned or verified
-    changes, empty on repeat. Omitted ssl_flags preserves existing flags.
+    changes, empty on repeat. Omitted settings.ssl_flags preserves existing flags.
     Use ``modify`` to move a binding; this operation never selects a source.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_binding.set site=Demo port=8080 test=True
+        salt '*' iis_binding.set site=Demo endpoint='{"protocol":"http","ip_address":"*","port":8080,"host_header":""}' test=True
     """
-    return create(site, protocol, ip_address, port, host_header, ssl_flags, test)
+    return create(site, endpoint, settings, test)
 
 
-def modify(site, binding, protocol="http", ip_address=None, port=None, host_header=None,
-           ssl_flags=None, test=False):
+def modify(site, endpoint, new_endpoint, settings=None, test=False):
     """
-    Change one existing endpoint by IP:port:host. Return changes or an empty diff.
-    Omitted values are preserved. A moved source no longer exists on repeat.
+    Move to a complete new_endpoint with the same protocol; return the diff.
+    Omitted settings preserve flags. A moved source no longer exists on repeat.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_binding.modify site=Demo binding='*:8080:' port=8081 test=True
+        salt '*' iis_binding.modify site=Demo endpoint='{"protocol":"http","ip_address":"*","port":8080,"host_header":""}' new_endpoint='{"protocol":"http","ip_address":"*","port":8081,"host_header":""}' test=True
     """
     _backend.check_test(test)
-    source = _resource.selector(site, protocol, binding)
-    ip, number, host = _resource.parts(source["binding"])
-    row = _resource.endpoint(site, protocol, ip if ip_address is None else ip_address,
-                             number if port is None else port, host if host_header is None else host_header,
-                             0 if ssl_flags is None else ssl_flags)
+    source = _resource.endpoint(site, endpoint)
+    row = _resource.endpoint(site, new_endpoint, settings, field="new_endpoint")
+    if source["protocol"] != row["protocol"]:
+        raise _Invalid("new_endpoint.protocol must match endpoint.protocol")
     with _backend.locked():
         data = _resource.observe(site, True)
         old = _resource.locate(data, source)
         if not old:
             raise _Error("Source binding not found")
         row["site"] = old["site"]
-        if ssl_flags is None:
+        if not settings:
             row["ssl_flags"] = old["ssl_flags"]
-        if _resource.parts(row["binding"]) == _resource.parts(old["binding"]):
-            row["binding"] = old["binding"]
+        if _resource.endpoint_key(row) == _resource.endpoint_key(old):
+            row = dict(old, ssl_flags=row["ssl_flags"])
         return _change(data, old, row, test)
 
 
-def remove(site, protocol="http", ip_address="*", port=None, host_header="", test=False):
+def remove(site, endpoint, test=False):
     """
     Remove only an unassigned endpoint. Return changes or an empty diff if absent.
     Even absent HTTPS endpoints require a clear port to rule out stale registrations.
@@ -189,13 +187,13 @@ def remove(site, protocol="http", ip_address="*", port=None, host_header="", tes
 
     .. code-block:: bash
 
-        salt '*' iis_binding.remove site=Demo port=8080 test=True
+        salt '*' iis_binding.remove site=Demo endpoint='{"protocol":"http","ip_address":"*","port":8080,"host_header":""}' test=True
     """
     _backend.check_test(test)
-    row = _resource.endpoint(site, protocol, ip_address, port, host_header)
+    row = _resource.endpoint(site, endpoint)
     with _backend.locked():
         data = _resource.observe(site, True)
         old = _resource.locate(data, row)
-        if old is None and protocol == "https":
+        if old is None and row["protocol"] == "https":
             _resource.free(data, row)
         return _change(data, old, None, test)

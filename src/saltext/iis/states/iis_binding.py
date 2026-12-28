@@ -9,7 +9,7 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "create")
 
 
-def present(name, site, protocol="http", ip_address="*", port=None, host_header="", ssl_flags=None):
+def present(name, site, endpoint, settings=None):
     """
     Ensure a binding exists. Preview reports pending changes; no-op returns success.
 
@@ -18,14 +18,13 @@ def present(name, site, protocol="http", ip_address="*", port=None, host_header=
         demo-binding-present:
           iis_binding.present:
             - site: Demo
-            - port: 8080
+            - endpoint: {protocol: http, ip_address: '*', port: 8080, host_header: ''}
     """
     return _backend.state(name, __opts__, __salt__["iis_binding.create"],
-                          site=site, protocol=protocol, ip_address=ip_address, port=port,
-                          host_header=host_header, ssl_flags=ssl_flags)
+                          site=site, endpoint=endpoint, settings=settings)
 
 
-def absent(name, site, protocol="http", ip_address="*", port=None, host_header=""):
+def absent(name, site, endpoint):
     """
     Remove an unassigned binding. Preview reports pending changes; no-op returns success.
 
@@ -34,8 +33,7 @@ def absent(name, site, protocol="http", ip_address="*", port=None, host_header="
         demo-binding-absent:
           iis_binding.absent:
             - site: Demo
-            - port: 8080
+            - endpoint: {protocol: http, ip_address: '*', port: 8080, host_header: ''}
     """
     return _backend.state(name, __opts__, __salt__["iis_binding.remove"],
-                          site=site, protocol=protocol, ip_address=ip_address, port=port,
-                          host_header=host_header)
+                          site=site, endpoint=endpoint)

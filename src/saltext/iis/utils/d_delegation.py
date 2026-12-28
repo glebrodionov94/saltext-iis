@@ -2,7 +2,7 @@
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, d_config
+from saltext.iis.utils import backend, contract, d_config
 
 
 _SECTIONS = frozenset(d_config.FIELDS) | {
@@ -49,7 +49,7 @@ $true
 
 def mode(value):
     if value not in _MODES:
-        raise SaltInvocationError("override_mode must be Allow or Deny")
+        raise SaltInvocationError("settings.override_mode must be Allow or Deny")
     return value
 
 
@@ -87,11 +87,11 @@ def _validate_policy(data, section=None):
 def apply(section, override_mode, location, test):
     backend.check_test(test)
     selection = target(section, location)
-    new = mode(override_mode)
+    new = mode(override_mode) if override_mode is not None else None
     with backend.locked():
         current = read(selection)
         old = current["effective"]
-        if old == new:
+        if new is None or old == new:
             return {"changes": {}}
         if current["locked"]:
             raise CommandExecutionError("Cannot override a locked IIS section")
@@ -102,4 +102,20 @@ def apply(section, override_mode, location, test):
             after = read(selection)
             if after["effective"] != new or after["override_mode"] != new:
                 raise CommandExecutionError("Delegation verification failed")
-        return {"changes": {"effective": {"old": old, "new": new}}}
+        changes = {"settings": {"override_mode": {"old": old, "new": new}}}
+        if current["override_mode"] == "Inherit" and location is not None:
+            changes["origins"] = {"override_mode": {"old": "inherited", "new": "local"}}
+        return {"changes": changes}
+
+
+def requested(settings):
+    values = contract.settings(settings, ("override_mode",), required=True)
+    return mode(values["override_mode"]) if values else None
+
+
+def project(section, scope, row):
+    return {
+        "section": section, "scope": scope,
+        "settings": {"override_mode": row["effective"]},
+        "meta": {"view": "effective", "override_mode": row["override_mode"], "locked": row["locked"]},
+    }

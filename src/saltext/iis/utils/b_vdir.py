@@ -11,12 +11,12 @@ FIELDS = {
 def parent(site, application):
     return {
         "site": resources.identifier(site),
-        "application": resources.virtual_path(application, root=True),
+        "application": resources.path(application, root=True),
     }
 
 
 def identity(name, site, application):
-    return dict(parent(site, application), name=resources.virtual_path(name))
+    return dict(parent(site, application), name=resources.path(name))
 
 
 _SCOPE = """

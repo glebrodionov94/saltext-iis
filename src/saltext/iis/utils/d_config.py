@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend
+from saltext.iis.utils import backend, contract
 
 
 # Restrict selection before accessing any IIS attributes, even for inventory.
@@ -107,7 +107,7 @@ def _valid(section, key, value):
 
 def validate(settings, write):
     if not isinstance(settings, dict) or not settings:
-        raise SaltInvocationError("Expected a non-empty settings mapping")
+        raise SaltInvocationError("Expected a non-empty settings mapping" if write else "Expected a non-empty fields mapping")
     fields = {}
     for section, items in settings.items():
         if not isinstance(items, dict if write else list) or not items:
@@ -115,7 +115,7 @@ def validate(settings, write):
         for key in items:
             field(section, key)
             if write and not _valid(section, key, items[key]):
-                raise SaltInvocationError("Expected a boolean flag or unsigned 32-bit request limit")
+                raise SaltInvocationError(f"settings.{section}.{key} requires a boolean flag or unsigned 32-bit request limit")
         if len(set(items)) != len(items):
             raise SaltInvocationError("Duplicate attributes")
         fields[section] = list(items)
@@ -152,3 +152,23 @@ def apply(settings, location, test):
             if read(fields, location) != settings:
                 raise CommandExecutionError("IIS configuration verification failed")
         return {"changes": changes}
+
+
+def apphost(scope):
+    """Return the public scope and the guarded MWA location string."""
+    scope = contract.scope(scope, application=True)
+    location = scope.get("site")
+    path = scope.get("application", "/")
+    if path != "/":
+        location += path
+    return scope, location_path(location)
+
+
+def batch_changes(scope, delta):
+    if not delta:
+        return {}
+    changed = {}
+    for path, pair in delta.items():
+        section, attribute = path.rsplit("/", 1)
+        changed.setdefault(section, {})[attribute] = pair
+    return {"identity": {"scope": scope}, "settings": changed}

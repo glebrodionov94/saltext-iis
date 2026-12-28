@@ -1,7 +1,7 @@
 """Normalize IIS access sslFlags independently of TLS endpoint flags."""
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
-from saltext.iis.utils import backend, c_binding
+from saltext.iis.utils import backend, c_binding, contract
 
 _FLAGS = {"Ssl": 8, "SslNegotiateCert": 32, "SslRequireCert": 64, "Ssl128": 256}
 
@@ -42,6 +42,7 @@ $locked = $section.IsLocked -or $section.Attributes['sslFlags'].IsLocked
 
 READ = r"""
 $site = $sm.Sites[$p.site]
+if ($null -eq $site -and $p.allow_missing) { return @{missing=$true} }
 if ($null -eq $site -or $site.Name -ne $p.site) { throw 'Site not found' }
 """ + _CONFIG + _POLICY
 _LIST = _CONFIG + r"""
@@ -52,18 +53,20 @@ _LIST = _CONFIG + r"""
 """
 
 
-def encode(bindings):
-    if not isinstance(bindings, (list, tuple)) or not all(isinstance(v, str) for v in bindings):
-        raise SaltInvocationError("bindings must be a sequence of SSL access flags")
+def encode(settings):
+    fields = contract.settings(settings, ("access_flags",), required=True)
+    if not fields:
+        return None
+    bindings = fields["access_flags"]
+    if not isinstance(bindings, list) or not all(isinstance(v, str) for v in bindings):
+        raise SaltInvocationError("settings.access_flags must be a list of SSL access flags")
     names = {name.lower() for name in bindings}
-    if names == {""}:
-        return 0
     if names - {k.lower() for k in _FLAGS}:
-        raise SaltInvocationError("Unknown SSL access flag")
+        raise SaltInvocationError("Unknown settings.access_flags entry")
     if names and "ssl" not in names:
-        raise SaltInvocationError("Explicitly include Ssl when requesting SSL access flags")
+        raise SaltInvocationError("Explicitly include Ssl in settings.access_flags")
     if "sslrequirecert" in names and "sslnegotiatecert" not in names:
-        raise SaltInvocationError("SslRequireCert requires SslNegotiateCert")
+        raise SaltInvocationError("settings.access_flags: SslRequireCert requires SslNegotiateCert")
     return sum(bit for k, bit in _FLAGS.items() if k.lower() in names)
 
 
@@ -85,14 +88,22 @@ def _validate(data):
     return data
 
 
-def read(site):
+def read(site, *, allow_missing=False):
     _site(site)
-    return _validate(backend.run(READ + "@{value=$value; local=$local; locked=$locked}", {"site": site}))
+    data = backend.run(READ + "@{site=$site.Name; value=$value; local=$local; locked=$locked}",
+                       {"site": site, "allow_missing": allow_missing})
+    if allow_missing and isinstance(data, dict) and data.keys() == {"missing"} and data["missing"] is True:
+        return None
+    _validate(data)
+    if not isinstance(data.get("site"), str) or data["site"].casefold() != site.casefold():
+        raise CommandExecutionError("Unexpected IIS site in access policy")
+    return data
 
 
-def project(site, current):
-    if current["local"]:
-        return {"site": site, "bindings": decode(current["value"])}
+def project(current):
+    if current and current["local"]:
+        return {"site": current["site"], "settings": {"access_flags": decode(current["value"])},
+                "meta": {"view": "local"}}
     return None
 
 
@@ -115,7 +126,19 @@ def inventory():
         if key in seen:
             raise CommandExecutionError("Duplicate IIS site")
         seen.add(key)
-        policy = project(site, row)
+        policy = project(row)
         if policy is not None:
             result.append(policy)
     return result
+
+
+def changes(site, old, new):
+    delta = {"identity": {"site": site}, "settings": {"access_flags": {
+        "old": None if old is None else decode(old),
+        "new": None if new is None else decode(new),
+    }}}
+    if old is None or new is None:
+        delta["exists"] = {"old": old is not None, "new": new is not None}
+        delta["origins"] = {"access_flags": {"old": "local" if old is not None else "inherited",
+                                             "new": "local" if new is not None else "inherited"}}
+    return delta

@@ -12,7 +12,7 @@ def __virtual__():
     return _backend.virtual(__virtualname__)
 
 
-def list_(site, application="/"):
+def list_(site, application):
     """Return non-root virtual directory dictionaries under the specified parent.
 
     CLI Example:
@@ -21,40 +21,43 @@ def list_(site, application="/"):
 
         salt '*' iis_vdir.list site=Lab application=/shop
     """
-    return _resources.inventory(_spec.LIST, _spec.parent(site, application))
+    parent = _spec.parent(site, application)
+    return [_resources.child(row, _spec.FIELDS, parent)
+            for row in _resources.inventory(_spec.LIST, parent)]
 
 
-def get(name, site, application="/"):
+def _read(site, name, application):
+    return _resources.lookup(_spec.READ, dict(site=site, name=name, application=application))
+
+
+def get(site, application, path):
     """Return a non-root virtual directory dictionary or None when absent.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_vdir.get site=Lab application=/shop name=/assets
+        salt '*' iis_vdir.get site=Lab application=/shop path=/assets
     """
-    return _resources.lookup(_spec.READ, _spec.identity(name, site, application))
+    identity = _spec.identity(path, site, application)
+    return _resources.child(_read(**identity), _spec.FIELDS, identity)
 
 
-def test(
-    name, site, application="/", physical_path=None, allow_sub_dir_config=None,
-):
+def test(site, application, path, settings=None):
     """Return whether the non-root virtual directory exists and matches requested settings.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_vdir.test site=Lab application=/shop name=/assets physical_path=C:/Lab/content
+        salt '*' iis_vdir.test site=Lab application=/shop path=/assets settings='{"physical_path":"C:/Lab/content"}'
     """
-    desired = _resources.options(_spec.FIELDS, locals())
-    row = get(name, site, application)
+    desired = _resources.options(_spec.FIELDS, settings)
+    row = _read(**_spec.identity(path, site, application))
     return row is not None and not _resources.diff(row, desired)
 
 
-def set_(
-    name, site, application="/", physical_path=None, allow_sub_dir_config=None, test=False,
-):
+def set_(site, application, path, settings=None, test=False):
     """Return verified changes, or a plan with test=True. Creation requires an
     existing parent and physical_path. No directories or pools are provisioned.
 
@@ -62,19 +65,19 @@ def set_(
 
     .. code-block:: bash
 
-        salt '*' iis_vdir.set site=Lab application=/shop name=/assets physical_path=C:/Lab/content test=True
+        salt '*' iis_vdir.set site=Lab application=/shop path=/assets settings='{"physical_path":"C:/Lab/content"}' test=True
     """
-    desired = _resources.options(_spec.FIELDS, locals())
-    return _resources.apply(_spec.identity(name, site, application), desired, get, _spec.WRITE, test)
+    desired = _resources.options(_spec.FIELDS, settings)
+    return _resources.apply(_spec.identity(path, site, application), desired, _read, _spec.WRITE, test)
 
 
-def remove(name, site, application="/", test=False):
+def remove(site, application, path, test=False):
     """Return verified changes or preview removal of non-root configuration, not files.
 
     CLI Example:
 
     .. code-block:: bash
 
-        salt '*' iis_vdir.remove site=Lab application=/shop name=/assets test=True
+        salt '*' iis_vdir.remove site=Lab application=/shop path=/assets test=True
     """
-    return _resources.remove(_spec.identity(name, site, application), get, _spec.REMOVE, test)
+    return _resources.remove(_spec.identity(path, site, application), _read, _spec.REMOVE, test)

@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, e_collection as collection
+from saltext.iis.utils import backend, contract, e_collection as collection
 
 _FIND = collection.SCOPE + """
 $entry = $null
@@ -59,23 +59,29 @@ $true
 _EXTENSION = re.compile(r"\.[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*")
 
 
-def _scope(site):
-    return {"site": collection.scope(site), "section": "system.webServer/staticContent"}
+def _scope(scope):
+    canonical = contract.scope(scope)
+    return {"site": collection.scope(canonical.get("site")), "scope": canonical,
+            "section": "system.webServer/staticContent"}
 
 
-def target(extension, site):
+def target(extension, scope):
     if not _EXTENSION.fullmatch(collection.text(extension, "extension")):
         raise SaltInvocationError("Expected a dotted file extension")
-    return dict(_scope(site), extension=extension)
+    return dict(_scope(scope), extension=extension)
 
 
 _TOKEN = r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}"
 _MIME = re.compile(_TOKEN + "/" + _TOKEN)
 
 
-def mapping(extension, mime_type):
-    if not _MIME.fullmatch(collection.text(mime_type, "mime_type")):
-        raise SaltInvocationError("Expected a MIME type and subtype")
+def mapping(extension, settings):
+    fields = contract.settings(settings, {"mime_type"})
+    if not fields:
+        return {"extension": extension}
+    mime_type = fields["mime_type"]
+    if not _MIME.fullmatch(collection.text(mime_type, "settings.mime_type")):
+        raise SaltInvocationError("Expected a type and subtype in settings.mime_type")
     return {"extension": extension, "mime_type": mime_type}
 
 
@@ -96,8 +102,16 @@ def read(payload):
     return row
 
 
-def inventory(site):
-    rows = backend.run(_LIST, _scope(site))
+def project(row, scope):
+    if row is None:
+        return None
+    return {"extension": row["extension"], "scope": scope, "settings": {"mime_type": row["mime_type"]},
+            "meta": {"view": "effective"}}
+
+
+def inventory(scope):
+    payload = _scope(scope)
+    rows = backend.run(_LIST, payload)
     if not isinstance(rows, list):
         raise CommandExecutionError("Invalid IIS mapping inventory")
     seen = set()
@@ -106,7 +120,7 @@ def inventory(site):
         if key in seen:
             raise CommandExecutionError("Duplicate IIS mapping")
         seen.add(key)
-    return rows
+    return [project(row, payload["scope"]) for row in rows]
 
 
 def plan(row, desired):
@@ -114,10 +128,17 @@ def plan(row, desired):
 
 
 def apply(payload, desired, test):
-    payload = dict(payload, mutating=True, mime_type=desired and desired["mime_type"])
+    def checked_plan(row):
+        if row is None and desired is not None and "mime_type" not in desired:
+            raise SaltInvocationError("New mappings require settings.mime_type")
+        return plan(row, desired)
+
+    payload = dict(payload, mutating=desired is None or "mime_type" in desired,
+                   mime_type=desired and desired.get("mime_type"))
     return collection.reconcile(
-        test, lambda: read(payload), lambda row: plan(row, desired),
+        test, lambda: read(payload), checked_plan,
         lambda before, changes: backend.run(
             _WRITE, dict(payload, before=before, writing=True)
         ),
+        identity={"extension": payload["extension"], "scope": payload["scope"]},
     )

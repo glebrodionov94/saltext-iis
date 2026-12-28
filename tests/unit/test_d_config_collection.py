@@ -27,48 +27,57 @@ class Resource(TestCase):
     def test_collection_lifecycle(self):
         self.call.return_value = {"absent": True}
         self.assertIsNone(mod.get("verbs", "TRACE"))
-        change = {"changes": {"entry": {"old": None, "new": self.row}}}
-        self.assertEqual(mod.set_("verbs", "TRACE", False, test=True), change)
-        self.assertEqual(mod.remove("verbs", "TRACE"), {"changes": {}})
+        change = {
+            "identity": {"collection": "verbs", "key": "TRACE", "scope": {"configuration_scope": "apphost"}},
+            "exists": {"old": False, "new": True},
+            "settings": {"allowed": {"old": None, "new": False}},
+        }
+        self.assertEqual(mod.set_("verbs", "TRACE", {"allowed": False}, test=True), backend.outcome(change, True))
+        self.assertEqual(mod.remove("verbs", "TRACE"), backend.outcome({}, False))
         self.call.return_value = self.row
-        self.assertTrue(mod.test("verbs", "TRACE", False))
-        self.assertEqual(mod.set_("verbs", "TRACE", False), {"changes": {}})
+        self.assertTrue(mod.test("verbs", "TRACE", {"allowed": False}))
+        self.assertEqual(mod.set_("verbs", "TRACE", {"allowed": False}), backend.outcome({}, False))
         self.assertFalse(any("CommitChanges" in c.args[0] for c in self.call.call_args_list))
         self.call.side_effect = [{"absent": True}, True, self.row, self.row, True, {"absent": True}]
-        self.assertEqual(mod.set_("verbs", "TRACE", False), change)
-        self.assertEqual(mod.remove("verbs", "TRACE")["changes"]["entry"]["old"], self.row)
+        self.assertEqual(mod.set_("verbs", "TRACE", {"allowed": False}), backend.outcome(change, False))
+        self.assertEqual(mod.remove("verbs", "TRACE")["changes"]["exists"], {"old": True, "new": False})
         self.call.side_effect = [self.row, True, self.row]
         with self.assertRaises(CommandExecutionError):
-            mod.set_("verbs", "TRACE", True)
+            mod.set_("verbs", "TRACE", {"allowed": True})
 
     def test_refuse_inherited(self):
         self.call.return_value = dict(self.row, local=False)
-        self.assertTrue(mod.test("verbs", "TRACE", False, location="Site"))
+        self.assertTrue(mod.test("verbs", "TRACE", {"allowed": False}, scope={"site": "Site"}))
         with self.assertRaises(CommandExecutionError):
-            mod.remove("verbs", "TRACE", location="Site")
+            mod.remove("verbs", "TRACE", scope={"site": "Site"})
         with self.assertRaises(CommandExecutionError):
-            mod.set_("verbs", "TRACE", True, location="Site", test=True)
+            mod.set_("verbs", "TRACE", {"allowed": True}, scope={"site": "Site"}, test=True)
         self.assertFalse(any("CommitChanges" in c.args[0] for c in self.call.call_args_list))
 
     def test_single_key_and_validation(self):
-        for args in [("verbs", "TRACE"), ("verbs", "*", False), ("hiddenSegments", "x", False),
-                     ("customHeaders", "Authorization", True), ("fileExtensions", "../x", True)]:
+        for args in [("verbs", "TRACE", {"allowed": None}), ("verbs", "*", {"allowed": False}),
+                     ("hiddenSegments", "x", {"allowed": False}),
+                     ("customHeaders", "Authorization", {"allowed": True}), ("fileExtensions", "../x", {"allowed": True})]:
             with self.assertRaises(SaltInvocationError):
                 mod.set_(*args)
         self.call.assert_not_called()
         self.call.return_value = {"absent": True}
-        new = mod.set_("hiddenSegments", "appsettings.json", test=True)["changes"]["entry"]["new"]
-        self.assertEqual(new, {"key": "appsettings.json", "local": True})
+        with self.assertRaises(SaltInvocationError):
+            mod.set_("verbs", "TRACE", test=True)
+        new = mod.set_("hiddenSegments", "appsettings.json", test=True)["changes"]
+        self.assertEqual(new["identity"]["key"], "appsettings.json")
+        self.assertEqual(new["exists"], {"old": False, "new": True})
 
     def test_states(self):
         with patch.object(state, "__opts__", {}, create=True), patch.object(state, "__salt__", {
             "iis_config_collection.set": mod.set_, "iis_config_collection.remove": mod.remove
         }, create=True):
             adapter = self.enter_patch("state")
-            state.present("label", "verbs", "TRACE", False)
-            adapter.assert_called_with("label", {}, mod.set_, collection="verbs", key="TRACE", allowed=False, location=None)
+            state.present("label", "verbs", "TRACE", {"allowed": False})
+            adapter.assert_called_with("label", {}, mod.set_, collection="verbs", key="TRACE", settings={"allowed": False}, scope=None)
             state.absent("label", "verbs", "TRACE")
-            adapter.assert_called_with("label", {}, mod.remove, collection="verbs", key="TRACE", location=None)
+            adapter.assert_called_with("label", {}, mod.remove, collection="verbs", key="TRACE", scope=None)
+
     def test_unconfirmed_absence(self):
         for response in [None, {}, {"absent": 1}]:
             self.call.return_value = response
@@ -80,13 +89,14 @@ class Resource(TestCase):
         row = {"key": "x-trace", "size_limit": 4096, "local": True}
         new = dict(row, size_limit=4294967295)
         self.call.return_value = row
-        self.assertTrue(mod.test(*args, size_limit=4096))
-        plan = mod.set_(*args, size_limit=4294967295, test=True)
-        self.assertEqual(plan, {"changes": {"entry": {"old": row, "new": new}}})
+        self.assertTrue(mod.test(*args, settings={"size_limit": 4096}))
+        plan = mod.set_(*args, settings={"size_limit": 4294967295}, test=True)
+        self.assertEqual(plan["changes"]["settings"], {"size_limit": {"old": 4096, "new": 4294967295}})
+        self.assertEqual(plan["changes"]["identity"]["key"], row["key"])
         self.call.side_effect = [row, True, new, new, new, True, {"absent": True}]
-        self.assertEqual(mod.set_(*args, size_limit=4294967295), plan)
-        self.assertEqual(mod.set_(*args, size_limit=4294967295), {"changes": {}})
-        self.assertEqual(mod.remove(*args)["changes"]["entry"]["old"], new)
+        self.assertEqual(mod.set_(*args, settings={"size_limit": 4294967295})["changes"], plan["changes"])
+        self.assertEqual(mod.set_(*args, settings={"size_limit": 4294967295}), backend.outcome({}, False))
+        self.assertEqual(mod.remove(*args)["changes"]["exists"], {"old": True, "new": False})
         self.assertEqual(sum("CommitChanges" in a.args[0] for a in self.call.call_args_list), 2)
 
     def test_header_ownership(self):
@@ -98,14 +108,17 @@ class Resource(TestCase):
             ("headerLimits", "X", None, "4"), ("headerLimits", "X", None, 1.0),
         ]:
             with self.assertRaises(SaltInvocationError):
-                mod.set_(collection, key, allowed, size_limit=size)
+                values = {"size_limit": size}
+                if allowed is not None:
+                    values["allowed"] = allowed
+                mod.set_(collection, key, settings=values)
         self.call.assert_not_called()
         args = ("headerLimits", "Cookie")
         row = {"key": "Cookie", "size_limit": 1, "local": False}
         self.call.return_value = row
-        self.assertEqual(mod.set_(*args, size_limit=1), {"changes": {}})
+        self.assertEqual(mod.set_(*args, settings={"size_limit": 1}), backend.outcome({}, False))
         with self.assertRaises(CommandExecutionError):
-            mod.set_(*args, size_limit=0)
+            mod.set_(*args, settings={"size_limit": 0})
         with self.assertRaises(CommandExecutionError):
             mod.remove(*args)
         for bad in [True, -1, 2**32, 1.0, "1", None]:
@@ -119,22 +132,21 @@ class Resource(TestCase):
         with patch.object(state, "__opts__", {"test": True}, create=True), patch.object(
             state, "__salt__", {"iis_config_collection.set": mod.set_}, create=True
         ):
-            result = state.present("label", "headerLimits", "Cookie", location="Site", size_limit=0)
+            result = state.present("label", "headerLimits", "Cookie", scope={"site": "Site"}, settings={"size_limit": 0})
         self.assertIsNone(result["result"])
-        self.assertEqual(result["changes"]["entry"]["new"],
-                         {"key": "Cookie", "size_limit": 0, "local": True})
+        self.assertEqual(result["changes"]["settings"]["size_limit"], {"old": None, "new": 0})
         self.assertEqual(self.call.call_count, 1)
 
     def test_masked_parent_is_not_a_free_key(self):
         self.call.return_value = {"absent": True, "shadowed": True}
         args = ("headerLimits", "Cookie")
-        self.assertIsNone(mod.get(*args, location="Site"))
-        self.assertEqual(mod.remove(*args, location="Site"), {"changes": {}})
+        self.assertIsNone(mod.get(*args, scope={"site": "Site"}))
+        self.assertEqual(mod.remove(*args, scope={"site": "Site"}), backend.outcome({}, False))
         for preview in (True, False):
             with self.assertRaises(CommandExecutionError):
-                mod.set_(*args, location="Site", size_limit=4096, test=preview)
+                mod.set_(*args, scope={"site": "Site"}, settings={"size_limit": 4096}, test=preview)
         self.assertFalse(any("CommitChanges" in a.args[0] for a in self.call.call_args_list))
         for bad in [{"absent": True, "shadowed": 1}, {"absent": True, "other": True}]:
             self.call.return_value = bad
             with self.assertRaises(CommandExecutionError):
-                mod.get(*args, location="Site")
+                mod.get(*args, scope={"site": "Site"})

@@ -51,15 +51,15 @@ def main(root, cli):
         print("preview" if preview else "apply", "change" if expected else "unchanged")
 
     def lifecycle(target):
-        setting = "\n    - settings: {queueLength: 1271, autoStart: false}" if target == "present" else " []"
+        setting = "\n    - settings: {queue_length: 1271, auto_start: false}" if target == "present" else " []"
         path.write_text(f"{name}:\n  iis_apppool.{target}:{setting}\n", encoding="utf-8")
         require(name in call("state.show_sls", name), "SLS did not render")
         stage(True, True)
         stage(False, True)
         actual = call("iis_apppool.get", name)
         if target == "present":
-            require(actual["settings"]["queueLength"] == 1271, "Failed readback")
-            require(actual["settings"]["autoStart"] is False, "Failed autoStart readback")
+            require(actual["settings"]["queue_length"] == 1271, "Failed readback")
+            require(actual["settings"]["auto_start"] is False, "Failed auto_start readback")
         else:
             require(actual is None, "Pool was not removed")
         stage(True, False)

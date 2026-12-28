@@ -68,7 +68,7 @@ def _change(name, present, test):
     with _backend.locked():
         row = _lookup(name)
         if bool(row) == present:
-            return {"changes": {}}
+            return _backend.outcome({}, test)
         if row:
             name = row["name"]
             _resource.validate(name)
@@ -78,12 +78,13 @@ def _change(name, present, test):
                 raise _Error("IIS backup operation not confirmed")
             if bool(_lookup(name)) != present:
                 raise _Error("IIS backup verification failed")
-        return {"changes": {"backup": {"old": None if present else name, "new": name if present else None}}}
+        return _backend.outcome({"identity": {"name": name},
+                                 "exists": {"old": not present, "new": present}}, test)
 
 
 def create(name, test=False):
     """
-    Create a named configuration backup. Return name changes; never overwrite.
+    Create a named configuration backup. Return existence changes; never overwrite.
 
     CLI Example:
 
@@ -96,7 +97,7 @@ def create(name, test=False):
 
 def remove(name, test=False):
     """
-    Delete a named manual backup. Return name changes, empty if absent.
+    Delete a named manual backup. Return existence changes, empty if absent.
 
     CLI Example:
 
@@ -136,4 +137,4 @@ def restore(name, confirm=False, test=False):
                 raise _Error("IIS restore not confirmed; inspect server before retrying")
             if _backend.run(_resource.VERIFY, target) is not True:
                 raise _Error("IIS restore verification failed; inspect server before retrying")
-    return {"changes": {"restore": {"name": target["name"], "scope": "server"}}}
+    return _backend.outcome({"identity": {"name": target["name"]}, "action": "restore"}, test)

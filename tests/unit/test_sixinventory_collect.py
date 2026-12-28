@@ -14,7 +14,7 @@ class InventoryTest(unittest.TestCase):
         run.return_value = {"workers": [{"pid": 12, "apppool": "Web", "request": "hidden"},
                                         {"pid": 7, "apppool": "Api"}]}
         self.assertEqual(inventory.collect(["workers"]), {
-            "workers": [{"pid": 7, "apppool": "Api"}, {"pid": 12, "apppool": "Web"}]})
+            "workers": [{"pid": 7, "application_pool": "Api"}, {"pid": 12, "application_pool": "Web"}]})
         run.assert_called_once()
         self.assertEqual(run.call_args.args[1], {"include": ["workers"]})
     @patch.object(backend, "run")
@@ -36,7 +36,19 @@ class InventoryTest(unittest.TestCase):
                             for key, rows in expected.items()}
         run.return_value["bindings"][0]["protocol"] = "HTTP"
         result = inventory.collect()
-        self.assertEqual(result, expected)
+        self.assertEqual(result, {
+            "sites": [{"site": "Main", "site_id": 1, "runtime_state": "Started",
+                       "settings": {"server_auto_start": True, "root_application": {"application_pool": "Root"}}}],
+            "apppools": [{"application_pool": "Root", "runtime_state": "Started", "settings": {"auto_start": True}}],
+            "applications": [{"site": "Main", "path": path, "settings": {"application_pool": pool}}
+                             for path, pool in [("/", "Root"), ("/Api", "Other")]],
+            "virtual_directories": [{"site": "Main", "application": "/Api", "path": "/",
+                                     "settings": {"physical_path": r"C:\Api"}}],
+            "bindings": [{"site": "Main", "endpoint": {"protocol": "http", "ip_address": "*",
+                                                       "port": 80, "host_header": ""}}],
+            "workers": [],
+            "isapi_cgi": [{"path": r"C:\test.dll", "settings": {"allowed": False}}],
+        })
         self.assertEqual(list(result), list(expected))
         run.assert_called_once()
         self.assertEqual(run.call_args.args[1], {"include": list(expected)})
@@ -54,11 +66,11 @@ class InventoryTest(unittest.TestCase):
             data = inventory.collect()
             run.assert_called_once()
         print({key: len(rows) for key, rows in data.items()})
-        roots = {app["site"]: app["application_pool"] for app in data["applications"]
-                 if app["name"] == "/"}
+        roots = {app["site"]: app["settings"]["application_pool"] for app in data["applications"]
+                 if app["path"] == "/"}
         for site in data["sites"]:
-            self.assertEqual(site["application_pool"], roots.get(site["name"]))
-        apps = {(app["site"], app["name"]) for app in data["applications"]}
+            self.assertEqual(site["settings"]["root_application"]["application_pool"], roots.get(site["site"]))
+        apps = {(app["site"], app["path"]) for app in data["applications"]}
         for directory in data["virtual_directories"]:
             self.assertIn((directory["site"], directory["application"]), apps)
         subset = inventory.collect(["bindings", "applications"])
@@ -70,7 +82,7 @@ class InventoryTest(unittest.TestCase):
         site = {"name": "Main", "site_id": 1, "state": "Started",
                 "server_auto_start": True, "application_pool": None}
         run.return_value = {"sites": [site]}
-        self.assertEqual(inventory.collect(["sites"]), {"sites": [site]})
+        self.assertIsNone(inventory.collect(["sites"])["sites"][0]["settings"]["root_application"]["application_pool"])
         cases = [None, {}, {"sites": {}}, {"sites": [None]}, {"sites": [{}]},
                  {"sites": [dict(site, site_id=True)]}, {"sites": [dict(site, server_auto_start=1)]},
                  {"sites": [dict(site, application_pool={"secret": "hidden"})]},

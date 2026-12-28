@@ -4,7 +4,7 @@ import ntpath
 import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
-from saltext.iis.utils import backend
+from saltext.iis.utils import backend, contract
 
 
 def text(value, field):
@@ -56,9 +56,42 @@ def boolean(value):
     return value
 
 
-def options(validators, values):
-    return {key: validate(values[key]) for key, validate in validators.items()
-            if values[key] is not None}
+def options(validators, values, prefix="settings"):
+    try:
+        fields = contract.settings(values, validators)
+    except SaltInvocationError as exc:
+        raise SaltInvocationError(str(exc).replace("settings", prefix)) from None
+    result = {}
+    for key, value in fields.items():
+        try:
+            result[key] = validators[key](value)
+        except SaltInvocationError as exc:
+            raise SaltInvocationError(f"{prefix}.{key}: {exc}") from None
+    return result
+
+
+def path(value, root=False):
+    if virtual_path(value, root=root) != value:
+        raise SaltInvocationError("Specify an absolute IIS path starting with /")
+    return value
+
+
+def child_key(row):
+    key = {"site": row["site"], "path": row["name"]}
+    if "application" in row:
+        key["application"] = row["application"]
+    return key
+
+
+def child(row, fields, parent):
+    if row is None:
+        return None
+    if (not isinstance(row.get("name"), str) or not row["name"].startswith("/")
+            or row["name"] == "/" or any(not isinstance(row.get(k), str)
+            or row[k].lower() != v.lower() for k, v in parent.items())):
+        raise CommandExecutionError("Unexpected IIS child identity")
+    values = {k: row[k] for k in fields if k in row}
+    return dict(child_key(row), settings=values, meta={"view": "effective"})
 
 
 def diff(before, values):
@@ -66,6 +99,8 @@ def diff(before, values):
     changes = {}
     for key, new in values.items():
         previous = old.get(key)
+        if previous is not None and type(previous) is not type(new):
+            raise CommandExecutionError("Unexpected IIS setting type")
         if key in ("physical_path", "log_directory", "trace_log_directory") and previous:
             if ntpath.normcase(_normalize_directory(previous)) == ntpath.normcase(new):
                 continue
@@ -80,7 +115,14 @@ def apply(identity, desired, read, script, test):
     with backend.locked():
         before = read(**identity)
         changes, _ = apply_locked(identity, desired, read, script, test, before)
-        return {"changes": changes}
+        result = {}
+        if changes:
+            if identity:
+                result["identity"] = child_key(identity)
+            if before is None:
+                result["exists"] = {"old": False, "new": True}
+            result["settings"] = changes
+        return backend.outcome(result, test)
 
 
 def apply_locked(identity, desired, read, script, test, before, **guards):
@@ -90,13 +132,14 @@ def apply_locked(identity, desired, read, script, test, before, **guards):
     values = desired.copy()
     if creating:
         if "physical_path" not in values:
-            raise SaltInvocationError("Creation requires physical_path")
+            field = "settings.root_application.physical_path" if "binding" in values else "settings.physical_path"
+            raise SaltInvocationError(f"Creation requires {field}")
         if "binding" in values and not values["binding"]:
-            raise SaltInvocationError("Creation requires an explicit HTTP binding")
+            raise SaltInvocationError("Creation requires initial_binding (HTTP)")
     else:
         values.pop("binding", None)
         if "site_id" in values and before.get("site_id") != values["site_id"]:
-            raise SaltInvocationError("Cannot reassign an existing site ID")
+            raise SaltInvocationError("Cannot reassign an existing site_id")
     changes = diff(before, values)
     if changes and not test:
         payload = dict(identity, create=creating, **guards,
@@ -107,8 +150,12 @@ def apply_locked(identity, desired, read, script, test, before, **guards):
         binding = values.pop("binding", None)
         if after is None or diff(after, values):
             raise CommandExecutionError("IIS configuration verification failed")
-        if binding and {"protocol": "http", "information": binding} not in after.get("bindings", []):
-            raise CommandExecutionError("Initial HTTP binding verification failed")
+        if binding:
+            from saltext.iis.utils import b_site, endpoint
+
+            observed = b_site.relations(after.get("bindings"))["bindings"]
+            if {"endpoint": endpoint.project("http", binding)} not in observed:
+                raise CommandExecutionError("Initial HTTP binding verification failed")
     return changes, after
 
 
@@ -143,13 +190,20 @@ def inventory(script, payload):
     return result["items"]
 
 
+def _provider(value):
+    # IIS reports an unset provider as an empty string, also used to clear it.
+    if isinstance(value, str) and value == "":
+        return ""
+    return identifier(value)
+
+
 APP_FIELDS = {
     "physical_path": directory,
     "application_pool": identifier,
     "enabled_protocols": protocols,
     "preload_enabled": boolean,
     "service_auto_start_enabled": boolean,
-    "service_auto_start_provider": identifier,
+    "service_auto_start_provider": _provider,
 }
 
 APP_READ = """
@@ -184,11 +238,12 @@ def remove(identity, read, script, test):
     backend.check_test(test)
     with backend.locked():
         if read(**identity) is None:
-            return {"changes": {}}
+            return backend.outcome({}, test)
         if not test:
             if backend.run(script, identity) is not True or read(**identity) is not None:
                 raise CommandExecutionError("IIS removal could not be verified")
-        return {"changes": {"present": {"old": True, "new": False}}}
+        return backend.outcome({"identity": child_key(identity),
+                                "exists": {"old": True, "new": False}}, test)
 
 
 def virtual_path(value, root=False):

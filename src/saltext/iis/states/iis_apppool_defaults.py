@@ -19,7 +19,7 @@ def configured(name, settings):
         Default worker identity:
           iis_apppool_defaults.configured:
             - settings:
-                processModel:
-                  identityType: ApplicationPoolIdentity
+                process_model:
+                  identity_type: ApplicationPoolIdentity
     """
     return _backend.state(name, __opts__, __salt__["iis_apppool_defaults.set"], settings=settings)

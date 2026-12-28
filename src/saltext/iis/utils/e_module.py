@@ -2,7 +2,7 @@
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, e_collection as collection, e_handler as handler
+from saltext.iis.utils import backend, contract, e_collection as collection, e_handler as handler
 
 _LIST = handler.SITE_SCOPE + """
 $paths = $null
@@ -46,6 +46,7 @@ _WRITE = _LOOKUP + """
 if ($found -ne $p.found) { throw 'Endpoint changed' }
 """ + handler.UPDATE + """
 if (!$p.remove -and !$found) {
+    if (!$p.processor) { throw 'Refusing implicit FastCGI registration' }
     $application = $endpoints.CreateElement('application')
     $application['fullPath'] = $processor
     [void]$endpoints.Add($application)
@@ -56,12 +57,18 @@ _KEYS = {"name": "name", "path": "script_processor", "request_path": "path",
          "verb": "verb", "module_type": "modules"}
 
 
-def settings(name, path, request_path, verb, module_type):
-    if module_type != "FastCgiModule":
-        raise SaltInvocationError("Only FastCgiModule is supported")
-    return dict(name=name, path=handler.processor(path),
-                request_path=handler.option("path", request_path),
-                verb=handler.verbs(verb).split(","), module_type=module_type)
+def settings(name, values):
+    fields = contract.settings(values, _KEYS.keys() - {"name"})
+    if fields.get("module_type", "FastCgiModule") != "FastCgiModule":
+        raise SaltInvocationError("Only FastCgiModule is supported for settings.module_type")
+    result = dict(name=name, module_type="FastCgiModule")
+    if "path" in fields:
+        result["path"] = handler.option("script_processor", fields["path"], "path")
+    if "request_path" in fields:
+        result["request_path"] = handler.option("path", fields["request_path"], "request_path")
+    if "verb" in fields:
+        result["verb"] = handler.verbs(fields["verb"]).split(",")
+    return result
 
 
 def read(payload):
@@ -69,56 +76,64 @@ def read(payload):
     if not (isinstance(result, dict) and "handler" in result
             and isinstance(result.get("endpoint_setup"), bool)):
         raise CommandExecutionError("Invalid IIS FastCGI response")
-    row = handler.validate(result["handler"], payload)
+    row = handler.validate(result["handler"], payload, fastcgi=True)
     if row is not None and row["modules"] != "FastCgiModule":
         raise CommandExecutionError("Invalid or conflicting FastCGI handler")
     return result
 
 
-def project(snapshot):
+def _attributes(snapshot):
     row = snapshot["handler"]
     if row is None:
         return None
     result = {key: row[attr] for key, attr in _KEYS.items()}
-    result["verb"] = [v.strip() for v in row["verb"].split(",")]
-    result["endpoint_setup"] = snapshot["endpoint_setup"]
+    result["verb"] = collection.tokens(row["verb"])
     return result
 
 
-def inventory(site):
-    payload = dict(handler.scope_payload(site), inventory=True)
+def project(snapshot, scope):
+    row = snapshot["handler"]
+    if row is None:
+        return None
+    identity = {"module": row["name"], "scope": scope}
+    if "supported" in row:
+        return collection.mapping(identity, row, None)
+    values = _attributes(snapshot)
+    del values["name"]
+    result = collection.mapping(identity, row, values)
+    result["relations"] = {"endpoint_setup": snapshot["endpoint_setup"]}
+    return result
+
+
+def inventory(scope):
+    payload = dict(handler.scope_payload(contract.scope(scope)), inventory=True)
     result = []
     for row in handler.inventory_rows(backend.run(_LIST, payload)):
         if "supported" in row:
-            result.append(row)
+            result.append(project(dict(handler=row), payload["scope"]))
             continue
         if type(row.get("endpoint_setup")) is not bool or row.get("modules") != "FastCgiModule":
             raise CommandExecutionError("Unexpected IIS FastCGI mapping")
         mapping = dict(row)
         found = mapping.pop("endpoint_setup")
-        mapping = handler.validate(mapping, dict(payload, name=row["name"]))
-        if "supported" in mapping:
-            result.append(mapping)
-        else:
-            result.append(project(dict(handler=mapping, endpoint_setup=found)))
+        mapping = handler.validate(mapping, dict(payload, name=row["name"]), fastcgi=True)
+        result.append(project(dict(handler=mapping, endpoint_setup=found), payload["scope"]))
     return result
 
 
 def plan(snapshot, desired):
-    row = project(snapshot)
-    if row:
-        del row["endpoint_setup"]
+    row = _attributes(snapshot)
     changes = collection.diff(row, desired, ("path", "request_path"))
     if desired:
-        if row and sorted(map(str.upper, row["verb"])) == sorted(map(str.upper, desired["verb"])):
+        if row and "verb" in desired and sorted(map(str.upper, row["verb"])) == sorted(map(str.upper, desired["verb"])):
             changes.pop("verb", None)
         if not snapshot["endpoint_setup"]:
             changes["endpoint_setup"] = {"old": False, "new": True}
     return changes
 
 
-def target(name, site, desired=None):
-    return dict(handler.target(name, site), processor=desired and desired["path"])
+def target(name, scope, desired=None):
+    return dict(handler.target(name, contract.scope(scope)), processor=desired and desired.get("path"))
 
 
 def apply(payload, desired, test):
@@ -136,6 +151,13 @@ def apply(payload, desired, test):
         ))
 
     def checked_plan(snapshot):
+        if desired is not None:
+            row = snapshot["handler"]
+            if row is None and not {"path", "request_path", "verb"} <= desired.keys():
+                raise SaltInvocationError("New mappings require settings.path, settings.request_path and settings.verb")
+            if "path" not in desired and not snapshot["endpoint_setup"]:
+                raise SaltInvocationError("Missing settings.path for FastCGI endpoint")
         return handler.local_changes(snapshot["handler"], plan(snapshot, desired))
 
-    return collection.reconcile(test, lambda: read(payload), checked_plan, write)
+    identity = {"module": payload["name"], "scope": payload["scope"]}
+    return collection.reconcile(test, lambda: read(payload), checked_plan, write, identity)

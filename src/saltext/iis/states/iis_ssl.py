@@ -9,7 +9,7 @@ def __virtual__():
     return _backend.state_virtual(__virtualname__, __salt__, "set")
 
 
-def present(name, site, bindings):
+def present(name, site, settings):
     """
     Replace local policy. Preview reports pending changes; no-op returns success.
 
@@ -18,10 +18,11 @@ def present(name, site, bindings):
         demo-ssl-present:
           iis_ssl.present:
             - site: Demo
-            - bindings: [Ssl, SslNegotiateCert, SslRequireCert]
+            - settings:
+                access_flags: [Ssl, SslNegotiateCert, SslRequireCert]
     """
     return _backend.state(name, __opts__, __salt__["iis_ssl.set"],
-                          site=site, bindings=bindings)
+                          site=site, settings=settings)
 
 
 def absent(name, site):

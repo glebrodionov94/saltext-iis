@@ -64,28 +64,28 @@ class MappedTests(TestCase):
 
     def test_lifecycle(self):
         path = r"C:\Program Files (x86)\1cv8\bin\wsisapi.dll"
-        other = dict(path=r"C:\Demo\other.exe", allowed=True, description="", group_id="")
+        other = dict(path=r"C:\Demo\other.exe", settings=dict(allowed=True, description="", group_id=""))
         self.assertEqual(api.list_(), [other])
         before = self.file.read_bytes()
-        plan = api.set_(path, allowed=False, test=True)
+        plan = api.set_(path, settings={"allowed": False}, test=True)
         self.assertTrue(plan["changes"])
         self.assertEqual(self.file.read_bytes(), before)
-        self.assertEqual(api.set_(path, allowed=False), plan)
+        self.assertEqual(api.set_(path, settings={"allowed": False})["changes"], plan["changes"])
         self.assertEqual(self.entries()[1].get("path"), path)
         self.calls.reset_mock()
-        self.assertEqual(api.set_(path.upper(), allowed=False), {"changes": {}})
+        self.assertEqual(api.set_(path.upper(), settings={"allowed": False}), backend.outcome({}, False))
         self.assertEqual(self.calls.call_count, 1)
         label = "1С 'Demo' & $env:TEMP"
-        api.set_(path.lower(), description=label, group_id="001")
+        api.set_(path.lower(), settings=dict(description=label, group_id="001"))
         api.allow(path.upper())
         self.assertEqual(self.entries()[1].attrib, dict(path=path, description=label, groupId="001", allowed="true"))
         api.deny(path)
-        api.set_(path, group_id="", description="")
-        self.assertTrue(api.test(path, False, "", ""))
+        api.set_(path, settings=dict(group_id="", description=""))
+        self.assertTrue(api.test(path, settings=dict(allowed=False, description="", group_id="")))
         self.assertEqual(len(api.list_()), 2)
         self.assertTrue(api.remove(path.upper())["changes"])
         self.assertEqual(len(self.entries()), 1)
-        self.assertEqual(api.remove(path), {"changes": {}})
+        self.assertEqual(api.remove(path), backend.outcome({}, False))
 
     def test_expanded_processor(self):
         xml = ET.parse(self.file)
@@ -93,7 +93,7 @@ class MappedTests(TestCase):
         item.set("path", r"%SystemRoot%\Demo\other.exe")
         xml.write(self.file, encoding="utf-8")
         path = os.environ["SystemRoot"] + r"\Demo\other.exe"
-        self.assertTrue(api.test(path, allowed=True))
+        self.assertTrue(api.test(path, settings={"allowed": True}))
         api.deny(path)
         self.assertEqual(ET.parse(self.file).find("system.webServer/security/isapiCgiRestriction/add").get("path"),
                          r"%SystemRoot%\Demo\other.exe")
@@ -107,8 +107,8 @@ class MappedTests(TestCase):
             with self.assertRaises(CommandExecutionError):
                 action(path)
         self.assertEqual(self.file.read_bytes(), snapshot)
-        api.set_(path, allowed=True, group_id="001")
-        self.assertEqual(api.get(path.lower()), dict(path=path, allowed=True, description="", group_id="001"))
+        api.set_(path, settings=dict(allowed=True, group_id="001"))
+        self.assertEqual(api.get(path.lower()), dict(path=path, settings=dict(allowed=True, description="", group_id="001")))
 
     def test_concurrent_edit_refused(self):
         path = r"C:\Demo\other.exe"
@@ -125,4 +125,4 @@ class MappedTests(TestCase):
         self.calls.side_effect = concurrent
         with self.assertRaises(CommandExecutionError):
             api.deny(path)
-        self.assertTrue(api.test(path, allowed=True, description="External"))
+        self.assertTrue(api.test(path, settings=dict(allowed=True, description="External")))

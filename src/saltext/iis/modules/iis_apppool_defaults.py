@@ -15,7 +15,7 @@ def __virtual__():
 
 def get():
     """
-    Return a nested dictionary of non-secret application pool defaults.
+    Return effective non-secret pool defaults under settings, with meta.view.
 
     CLI Example:
 
@@ -23,7 +23,8 @@ def get():
 
         salt '*' iis_apppool_defaults.get
     """
-    return _pool.nested(_backend.run(_defaults.READ, _pool.query(None)))
+    settings = _pool.nested(_backend.run(_defaults.READ, _pool.query(None)))
+    return {"settings": settings, "meta": {"view": "effective"}}
 
 
 def test(settings):
@@ -34,10 +35,10 @@ def test(settings):
 
     .. code-block:: bash
 
-        salt '*' iis_apppool_defaults.test settings='{"managedRuntimeVersion":"v4.0"}'
+        salt '*' iis_apppool_defaults.test settings='{"managed_runtime_version":"v4.0"}'
     """
     wanted = _defaults.desired(settings)
-    return not _pool.diff(get(), wanted)
+    return not _pool.diff(get()["settings"], wanted)
 
 
 def set_(settings, test=False):
@@ -49,14 +50,14 @@ def set_(settings, test=False):
 
     .. code-block:: bash
 
-        salt '*' iis_apppool_defaults.set settings='{"managedRuntimeVersion":"v4.0"}' test=True
+        salt '*' iis_apppool_defaults.set settings='{"managed_runtime_version":"v4.0"}' test=True
     """
     _backend.check_test(test)
     wanted = _defaults.desired(settings)
     with _backend.locked():
-        changes = _pool.diff(get(), wanted)
+        changes = _pool.diff(get()["settings"], wanted)
         if changes and not test:
             result = _backend.run(_defaults.WRITE, _pool.payload(None, changes, wanted))
-            if not _pool.confirmed(result) or _pool.diff(get(), wanted):
+            if not _pool.confirmed(result) or _pool.diff(get()["settings"], wanted):
                 raise _CommandExecutionError("IIS pool defaults verification failed")
-        return {"changes": changes}
+        return _backend.outcome(_pool.settings_changes(changes), test)

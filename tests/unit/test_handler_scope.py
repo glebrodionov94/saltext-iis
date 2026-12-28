@@ -31,7 +31,9 @@ class ScopeTests(TestCase):
             )),
         ):
             with self.subTest(options=options), self.assertRaises(SaltInvocationError):
-                api.set_("Name", path="*", verb="*", **options)
+                api.set_("Name", settings={"path": "*", "verb": ["*"]},
+                         clear_inherited=options.pop("clear_inherited", None),
+                         test=options.pop("test", False), scope=options)
         run.assert_not_called()
 
     def test_state_scope(self):
@@ -39,17 +41,17 @@ class ScopeTests(TestCase):
         with patch.object(state, "__opts__", {"test": True}, create=True), patch.object(
             state, "__salt__", {"iis_handler.set": api.set_, "iis_handler.remove": api.remove}, create=True
         ), patch.object(backend, "state") as adapter:
-            state.present("Label", handler="Name", clear_inherited=True, **options)
+            state.present("Label", handler="Name", clear_inherited=True, scope=options)
             self.assertIs(adapter.call_args.kwargs["clear_inherited"], True)
             for k, v in options.items():
-                self.assertEqual(adapter.call_args.kwargs[k], v)
-            state.absent("Label", handler="Name", **options)
-            adapter.assert_called_with("Label", state.__opts__, api.remove, name="Name", **options)
+                self.assertEqual(adapter.call_args.kwargs["scope"][k], v)
+            state.absent("Label", handler="Name", scope=options)
+            adapter.assert_called_with("Label", state.__opts__, api.remove, handler="Name", scope=options)
 
     @patch.object(backend, "locked")
     @patch.object(backend, "run")
     def test_detect_lost_neighbors_and_clear(self, run, lock):
-        target = dict(site="Site", application="/app", name="Demo")
+        target = dict(scope=dict(site="Site", application="/app"), handler="Demo")
         row = dict(name="Demo", path="*.demo", verb="GET", modules="StaticFileModule",
                    allow_path_info=False, response_buffer_limit=0, require_access="Read",
                    resource_type="File", type="", script_processor="", pre_condition="", _inherited=False)
@@ -81,7 +83,7 @@ class ApplicationTests(TestCase):
         self.local = '<handlers><add name="Keep" path="*.keep" verb="GET" modules="StaticFileModule" preCondition="bitness64" /></handlers>'
         ET.SubElement(location, "system.webServer").append(ET.fromstring(self.local))
         ET.ElementTree(tree).write(self.file)
-        self.target = dict(site=self.site, application="/demo", name="Demo")
+        self.target = dict(scope=dict(site=self.site, application="/demo"), handler="Demo")
         self.fields = dict(path="*", verb="*", modules="IsapiModule",
                            script_processor=r"C:\Program Files (x86)\Demo\wsisapi.dll", resource_type="Unspecified")
         run = backend.run
@@ -97,28 +99,29 @@ class ApplicationTests(TestCase):
     def test_existing_application_required(self):
         for path in ("/other", "/demo/child"):
             with self.assertRaises(CommandExecutionError):
-                api.get("Demo", site=self.site, application=path)
+                api.get("Demo", scope=dict(site=self.site, application=path))
 
     def test_apphost(self):
         before = self.file.read_bytes()
-        options = dict(self.target, **self.fields)
-        self.assertIsNotNone(api.get("Local", site=self.site, application="/demo"))
+        options = dict(self.target, settings=self.fields)
+        self.assertIsNotNone(api.get("Local", scope=dict(site=self.site, application="/demo")))
         with self.assertRaises(CommandExecutionError):
-            api.remove("Local", site=self.site, application="/demo")
+            api.remove("Local", scope=dict(site=self.site, application="/demo"))
         preview = api.set_(**options, test=True)
         self.assertEqual(self.file.read_bytes(), before)
-        self.assertEqual(api.set_(**options), preview)
+        self.assertEqual(api.set_(**options)["changes"], preview["changes"])
         self.assertEqual(self.entries(), [("add", "Keep"), ("add", "Demo")])
         self.assertFalse(api.test(**options, clear_inherited=True))
         self.assertEqual(api.set_(**options, clear_inherited=True)["changes"],
-                         {"clear_inherited": {"old": False, "new": True}})
+                         {"identity": dict(self.target, scope=dict(self.target["scope"], configuration_scope="apphost")),
+                          "clear_inherited": {"old": False, "new": True}})
         self.assertTrue(api.test(**options, clear_inherited=True))
         self.assertFalse(api.set_(**options, clear_inherited=True)["changes"])
-        self.assertIsNone(api.get("Local", site=self.site, application="/demo"))
+        self.assertIsNone(api.get("Local", scope=dict(site=self.site, application="/demo")))
         self.assertTrue(api.remove(**self.target)["changes"])
         self.assertEqual(self.entries(), [("clear", None), ("add", "Keep")])
-        self.assertEqual(api.get("Keep", site=self.site, application="/demo")["pre_condition"], "bitness64")
-        self.assertIsNotNone(api.get("Local", site=self.site))
+        self.assertEqual(api.get("Keep", scope=dict(site=self.site, application="/demo"))["settings"]["pre_condition"], "bitness64")
+        self.assertIsNotNone(api.get("Local", scope=dict(site=self.site)))
         self.assertFalse(self.web.exists())
 
     def entries(self):
@@ -131,18 +134,18 @@ class ApplicationTests(TestCase):
         original = ('<configuration><!--keep--><appSettings><add key="x" value="test" /></appSettings>'
                     '<system.webServer>' + self.local + '</system.webServer></configuration>')
         self.web.write_text(original, encoding="utf-8")
-        target = dict(self.target, configuration_scope="web_config")
-        options = dict(target, **self.fields, clear_inherited=True)
+        target = dict(self.target, scope=dict(self.target["scope"], configuration_scope="web_config"))
+        options = dict(target, settings=self.fields, clear_inherited=True)
         preview = api.set_(**options, test=True)
         self.assertIn("clear_inherited", preview["changes"])
         self.assertEqual(self.web.read_text(encoding="utf-8"), original)
-        self.assertEqual(api.set_(**options), preview)
+        self.assertEqual(api.set_(**options)["changes"], preview["changes"])
         self.assertTrue(api.test(**options))
         stamp = self.web.stat().st_mtime_ns
         self.assertFalse(api.set_(**options)["changes"])
         self.assertEqual(self.web.stat().st_mtime_ns, stamp)
-        self.assertTrue(api.set_(**target, verb="POST", clear_inherited=False)["changes"])
-        self.assertEqual(api.get(**target)["script_processor"], self.fields["script_processor"])
+        self.assertTrue(api.set_(**target, settings={"verb": ["POST"]}, clear_inherited=False)["changes"])
+        self.assertEqual(api.get(**target)["settings"]["script_processor"], self.fields["script_processor"])
         self.assertTrue(api.remove(**target)["changes"])
         self.assertFalse(api.remove(**target)["changes"])
         root = ET.parse(self.web)
@@ -154,16 +157,16 @@ class ApplicationTests(TestCase):
         self.assertEqual(self.file.read_bytes(), data)
 
     def test_missing_web_config(self):
-        target = dict(self.target, configuration_scope="web_config")
+        target = dict(self.target, scope=dict(self.target["scope"], configuration_scope="web_config"))
         self.assertFalse(api.remove(**target)["changes"])
         self.assertFalse(self.web.exists())
-        api.set_(**target, **self.fields)
+        api.set_(**target, settings=self.fields)
         handlers = ET.parse(self.web).find("system.webServer/handlers")
         self.assertEqual([el.tag for el in handlers], ["add"])
-        self.assertIsNone(api.get("Keep", site=self.site, application="/demo", configuration_scope="web_config"))
+        self.assertIsNone(api.get("Keep", scope=dict(site=self.site, application="/demo", configuration_scope="web_config")))
 
     def test_unsafe_web_config(self):
-        target = dict(self.target, configuration_scope="web_config")
+        target = dict(self.target, scope=dict(self.target["scope"], configuration_scope="web_config"))
         for original in (
             '<!DOCTYPE configuration SYSTEM "file:///dummy"><configuration/>',
             '<configuration><system.webServer><handlers configSource="other.xml"/></system.webServer></configuration>',
@@ -172,13 +175,13 @@ class ApplicationTests(TestCase):
         ):
             self.web.write_text(original, encoding="utf-8")
             with self.assertRaises(CommandExecutionError) as error:
-                api.set_(**target, **self.fields)
+                api.set_(**target, settings=self.fields)
             self.assertNotIn("canary", str(error.exception))
             self.assertEqual(self.web.read_text(encoding="utf-8"), original)
         self.web.write_text("<configuration/>", encoding="utf-8")
         os.link(self.web, self.directory / "hardlink")
         with self.assertRaises(CommandExecutionError):
-            api.set_(**target, **self.fields)
+            api.set_(**target, settings=self.fields)
         self.assertEqual(self.web.read_text(encoding="utf-8"), "<configuration/>")
 
     def test_unsafe_root(self):
@@ -193,21 +196,22 @@ class ApplicationTests(TestCase):
             tree.find(".//application[@path='/demo']/virtualDirectory").set("physicalPath", path)
             tree.write(self.file)
             with self.assertRaises(CommandExecutionError):
-                api.set_(**self.target, **self.fields, configuration_scope="web_config")
+                api.set_(handler="Demo", settings=self.fields,
+                         scope=dict(self.target["scope"], configuration_scope="web_config"))
         self.assertFalse((real / "web.config").exists())
 
     def test_create_and_clear_empty_location(self):
         tree = ET.parse(self.file)
         tree.getroot().remove(tree.findall("location")[-1])
         tree.write(self.file)
-        options = dict(self.target, **self.fields, clear_inherited=True, require_access="None")
+        options = dict(self.target, settings=dict(self.fields, require_access="None"), clear_inherited=True)
         self.assertTrue(api.set_(**options)["changes"])
         self.assertEqual(self.entries(), [("clear", None), ("add", "Demo")])
         self.assertTrue(api.remove(**self.target)["changes"])
         self.assertEqual(self.entries(), [("clear", None)])
 
     def test_change_and_clear_with_local_neighbors(self):
-        options = dict(site=self.site, application="/demo", name="Keep", verb="POST", clear_inherited=True)
+        options = dict(scope=self.target["scope"], handler="Keep", settings={"verb": ["POST"]}, clear_inherited=True)
         tree = ET.parse(self.file)
         node = tree.findall("location/system.webServer/handlers")[-1]
         ET.SubElement(node, "add", name="Other", path="*.other", verb="GET", modules="StaticFileModule",
@@ -216,10 +220,10 @@ class ApplicationTests(TestCase):
         self.assertTrue(api.set_(**options)["changes"])
         self.assertTrue(api.test(**options))
         self.assertEqual(self.entries(), [("clear", None), ("add", "Keep"), ("add", "Other")])
-        other = api.get("Other", site=self.site, application="/demo")
-        self.assertIs(other["allow_path_info"], True)
-        self.assertEqual(other["response_buffer_limit"], 0)
-        self.assertEqual(other["resource_type"], "File")
+        other = api.get("Other", scope=dict(site=self.site, application="/demo"))
+        self.assertIs(other["settings"]["allow_path_info"], True)
+        self.assertEqual(other["settings"]["response_buffer_limit"], 0)
+        self.assertEqual(other["settings"]["resource_type"], "File")
 
     def test_locked_web_config(self):
         tree = ET.parse(self.file)
@@ -228,7 +232,8 @@ class ApplicationTests(TestCase):
         data = self.file.read_bytes()
         for preview in (True, False):
             with self.assertRaises(CommandExecutionError):
-                api.set_(**self.target, **self.fields, configuration_scope="web_config", test=preview)
+                api.set_(handler="Demo", settings=self.fields,
+                         scope=dict(self.target["scope"], configuration_scope="web_config"), test=preview)
         self.assertFalse(self.web.exists())
         self.assertEqual(self.file.read_bytes(), data)
 
@@ -244,37 +249,39 @@ class ApplicationTests(TestCase):
             return real(payload, before, values)
 
         with patch.object(handler_scope, "web_config", side_effect=race), self.assertRaises(CommandExecutionError):
-            api.set_(**self.target, **self.fields, configuration_scope="web_config")
+            api.set_(handler="Demo", settings=self.fields,
+                         scope=dict(self.target["scope"], configuration_scope="web_config"))
         self.assertEqual(self.web.read_text(encoding="utf-8"), competing)
 
     def test_ambiguous_web_config_handler_location(self):
         source = '<configuration><location path="."><system.webServer>' + self.local + '</system.webServer></location></configuration>'
         self.web.write_text(source, encoding="utf-8")
         with self.assertRaises(CommandExecutionError):
-            api.set_(**self.target, **self.fields, configuration_scope="web_config")
+            api.set_(handler="Demo", settings=self.fields,
+                         scope=dict(self.target["scope"], configuration_scope="web_config"))
         self.assertEqual(self.web.read_text(encoding="utf-8"), source)
 
     def test_explicit_clear_replaces_inherited_name_locally(self):
-        options = dict(site=self.site, application="/demo", name="Parent", clear_inherited=True, **self.fields)
+        options = dict(scope=self.target["scope"], handler="Parent", clear_inherited=True, settings=self.fields)
         before = self.file.read_bytes()
         self.assertFalse(api.test(**options))
         preview = api.set_(**options, test=True)
         self.assertEqual(self.file.read_bytes(), before)
-        self.assertEqual(preview, api.set_(**options))
+        self.assertEqual(preview["changes"], api.set_(**options)["changes"])
         self.assertTrue(api.test(**options))
-        self.assertEqual(api.get("Parent", site=self.site)["path"], "*.parent")
+        self.assertEqual(api.get("Parent", scope=dict(site=self.site))["settings"]["path"], "*.parent")
         self.assertEqual(self.entries(), [("clear", None), ("add", "Keep"), ("add", "Parent")])
 
     def test_explicit_root_application(self):
-        target = dict(self.target, application="/")
-        api.set_(**target, **self.fields)
-        self.assertEqual(api.get("Demo", site=self.site)["path"], "*")
+        target = dict(self.target, scope=dict(self.target["scope"], application="/"))
+        api.set_(**target, settings=self.fields)
+        self.assertEqual(api.get("Demo", scope=dict(site=self.site))["settings"]["path"], "*")
         self.assertEqual(self.entries(), [("add", "Keep")])
 
     def test_state_application_local_file(self):
-        target = dict(name="state label", handler="1C Web Extension Demo", site=self.site,
-                      application="/demo", configuration_scope="web_config")
-        desired = dict(target, **self.fields, clear_inherited=True, require_access="None")
+        target = dict(name="state label", handler="1C Web Extension Demo",
+                      scope=dict(self.target["scope"], configuration_scope="web_config"))
+        desired = dict(target, settings=dict(self.fields, require_access="None"), clear_inherited=True)
         opts = {"test": True}
         functions = {"iis_handler.set": api.set_, "iis_handler.remove": api.remove}
         with patch.object(state, "__opts__", opts, create=True), patch.object(

@@ -28,15 +28,19 @@ class Resource(TestCase):
         before = {self.section: {"enabled": False}}
         after = {self.section: {"enabled": True}}
         self.call.return_value = before
-        self.assertEqual(mod.get_many({self.section: ["enabled"]}), before)
-        self.assertEqual(mod.get(self.section, "enabled"), before[self.section])
+        self.assertEqual(mod.get_many({self.section: ["enabled"]})["settings"], before)
+        self.assertEqual(mod.get(self.section, "enabled")["value"], False)
         self.assertTrue(mod.test(self.section, "enabled", False))
-        change = {"changes": {self.section + "/enabled": {"old": False, "new": True}}}
-        self.assertEqual(mod.set_many(after, test=True), change)
-        self.assertEqual(mod.set_many(before), {"changes": {}})
+        scope = {"configuration_scope": "apphost"}
+        pair = {"old": False, "new": True}
+        change = {"identity": {"scope": scope, "section": self.section, "attribute": "enabled"},
+                  "value": pair}
+        batch = {"identity": {"scope": scope}, "settings": {self.section: {"enabled": pair}}}
+        self.assertEqual(mod.set_many(after, test=True), backend.outcome(batch, True))
+        self.assertEqual(mod.set_many(before), backend.outcome({}, False))
         self.assertFalse(any("CommitChanges" in c.args[0] for c in self.call.call_args_list))
         self.call.side_effect = [before, True, after]
-        self.assertEqual(mod.set_(self.section, "enabled", True), change)
+        self.assertEqual(mod.set_(self.section, "enabled", True), backend.outcome(change, False))
         self.assertIn("CommitChanges", self.call.call_args_list[-2].args[0])
         self.call.side_effect = [before, True, before]
         with self.assertRaises(CommandExecutionError):
@@ -59,9 +63,9 @@ class Resource(TestCase):
             adapter = self.enter_patch("state")
             state.configured("label", self.section, "enabled", False)
             adapter.assert_called_once_with("label", state.__opts__, mod.set_, section=self.section,
-                                            attribute="enabled", value=False, location=None)
-            state.batch_configured("label", {}, "Demo")
-            adapter.assert_called_with("label", state.__opts__, mod.set_many, settings={}, location="Demo")
+                                            attribute="enabled", value=False, scope=None)
+            state.batch_configured("label", {}, {"site": "Demo"})
+            adapter.assert_called_with("label", state.__opts__, mod.set_many, settings={}, scope={"site": "Demo"})
 
     filtering = "system.webServer/security/requestFiltering"
 
@@ -73,14 +77,14 @@ class Resource(TestCase):
         after = {self.filtering: {**limits, "requestLimits.maxAllowedContentLength": 4294967295,
                                   "requestLimits.maxQueryString": 0}}
         self.call.return_value = before
-        plan = mod.set_many(after, location="Site/app", test=True)
-        self.assertEqual(plan["changes"], {
-            self.filtering + "/requestLimits.maxAllowedContentLength": {"old": 30000000, "new": 4294967295},
-            self.filtering + "/requestLimits.maxQueryString": {"old": 2048, "new": 0},
+        plan = mod.set_many(after, scope={"site": "Site", "application": "/app"}, test=True)
+        self.assertEqual(plan["changes"]["settings"][self.filtering], {
+            "requestLimits.maxAllowedContentLength": {"old": 30000000, "new": 4294967295},
+            "requestLimits.maxQueryString": {"old": 2048, "new": 0},
         })
         self.call.side_effect = [before, True, after, after]
-        self.assertEqual(mod.set_many(after, location="Site/app"), plan)
-        self.assertEqual(mod.set_many(after, location="Site/app"), {"changes": {}})
+        self.assertEqual(mod.set_many(after, scope={"site": "Site", "application": "/app"})["changes"], plan["changes"])
+        self.assertEqual(mod.set_many(after, scope={"site": "Site", "application": "/app"}), backend.outcome({}, False))
         writes = [a.args[1] for a in self.call.call_args_list if "CommitChanges" in a.args[0]]
         self.assertEqual(len(writes), 1)
         self.assertEqual(writes[0]["location"], "Site/app")

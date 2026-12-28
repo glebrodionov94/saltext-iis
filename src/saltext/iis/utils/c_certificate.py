@@ -5,7 +5,7 @@ import re
 import uuid
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
-from saltext.iis.utils import c_binding
+from saltext.iis.utils import c_binding, contract
 
 _NAMESPACE = uuid.UUID("ddb16146-33de-430c-aa08-1225bbbc16b2")
 _STORES = {"my": "My", "webhosting": "WebHosting"}
@@ -29,6 +29,8 @@ def identity(row):
 
 def matches(row, reg):
     ip, port, host = c_binding.parts(row["binding"])
+    if type(reg["port"]) is not int or not 1 <= reg["port"] <= 65535:
+        raise CommandExecutionError("Malformed HTTP.sys port")
     if reg["port"] != port or row["ssl_flags"] & ~c_binding.SUPPORTED:
         return False
     if row["ssl_flags"] & c_binding.SNI:
@@ -48,14 +50,17 @@ def describe(row, reg):
 
 def _assignments(row, registrations):
     try:
-        return [describe(row, reg) for reg in registrations if matches(row, reg)]
+        assignments = [describe(row, reg) for reg in registrations if matches(row, reg)]
+        if len(assignments) > 1:
+            raise CommandExecutionError("Ambiguous HTTP.sys registration")
+        return assignments
     except (ValueError, KeyError, TypeError, AttributeError):
         raise CommandExecutionError("Malformed certificate inventory") from None
 
 
 def inventory(site):
     data = c_binding.observe(site, True, read_only=True)
-    return [assignment for row in data["items"] if row["protocol"] == "https"
+    return [project(assignment) for row in data["items"] if row["protocol"] == "https"
             and (site is None or site.lower() == row["site"].lower())
             for assignment in _assignments(row, data["ssl"])]
 
@@ -65,9 +70,7 @@ def lookup(selector):
     if row is None:
         return None
     assignments = _assignments(row, registrations)
-    if len(assignments) > 1:
-        raise CommandExecutionError("Ambiguous HTTP.sys registration")
-    return assignments[0] if assignments else None
+    return project(assignments[0]) if assignments else None
 
 
 CHECK = r"""
@@ -87,17 +90,33 @@ $valid = ($cert.HasPrivateKey -and $cert.Thumbprint -eq $p.thumbprint -and
 """
 
 
-def certificate(thumbprint, store):
+def project(row):
+    return {**c_binding.identity(row),
+            "settings": {"thumbprint": row["thumbprint"], "store": row["store"]},
+            "meta": {"managed": row["managed"], "ssl_flags": row["ssl_flags"]}}
+
+
+def certificate(settings):
+    fields = contract.settings(settings, ("thumbprint", "store"), required=True)
+    thumbprint = fields.get("thumbprint")
+    store = fields.get("store", "My")
     if not isinstance(thumbprint, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", thumbprint):
-        raise SaltInvocationError("Expected a 40-digit hexadecimal certificate thumbprint")
+        raise SaltInvocationError("settings.thumbprint requires 40 hexadecimal digits")
     if not isinstance(store, str) or store.lower() not in _STORES:
-        raise SaltInvocationError("Use My or WebHosting")
+        raise SaltInvocationError("settings.store must be My or WebHosting")
     return {"thumbprint": thumbprint.upper(), "store": _STORES[store.lower()]}
 
 
+def changes(row, cert, present):
+    return {"identity": c_binding.identity(row), "exists": {"old": not present, "new": present},
+            "settings": {key: {"old": None if present else value, "new": value if present else None}
+                         for key, value in cert.items()}}
+
+
 def inspect_endpoint(selector):
-    address, number, name = selector["binding"].rsplit(":", 2)
-    target = {"target_port": int(number), "listener": name or address}
+    address, number, name = c_binding.parts(selector["binding"])
+    listener = f"[{address}]" if ":" in address else address
+    target = {"target_port": number, "listener": name or listener}
     data = c_binding.observe(selector["site"], True, **target)
     row = c_binding.locate(data, selector)
     if not row:
