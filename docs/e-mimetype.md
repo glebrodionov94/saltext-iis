@@ -1,5 +1,11 @@
 # Static content mappings
 
+`salt '*' iis_mimetype.list` returns effective server mappings as a list of
+`{extension, mime_type}` records, or `[]` for an empty collection. Add
+`site=Example` for the effective AppHost site collection, including inherited
+mappings. Duplicate or unsupported mappings fail the read rather than returning
+a partial inventory.
+
 `iis_mimetype.get`, `test`, `set` and `remove` use a dotted `extension` key;
 `set` and `test` take a bare `mime_type` without parameters. The `present` and
 `absent` states default `extension` to the state ID. A changed type replaces the

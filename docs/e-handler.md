@@ -38,9 +38,23 @@ Do not manage the same handler through `iis_module` and `iis_handler`.
 
 Handler option strings such as request patterns and script processor paths must use ASCII and match the supported option syntax. This keeps validation consistent between Python and Windows PowerShell.
 
+## Inventory
+
+`iis_handler.list(site=None, application=None, configuration_scope='apphost')`
+returns mappings in IIS order, or `[]`. AppHost includes inherited mappings.
+`web_config` lists only direct local `<add>` entries, not inherited mappings
+or `<remove>` and `<clear>` directives. A missing file returns `[]`.
+Supported rows have the same fields as `get`. An unsupported option such as
+processor arguments yields only `{"name": "Demo", "supported": false}`;
+`get` remains strict. Invalid or ambiguous configuration still raises an error.
+
+```bash
+salt '*' iis_handler.list site=Example application=/demo configuration_scope=web_config
+```
+
 ## Application handlers
 
-All four execution functions and both states accept `application=None` and
+All execution functions and both states accept `application=None` and
 `configuration_scope='apphost'` as trailing options. Supply an existing `site`
 and an existing absolute IIS application path such as `/demo` or `/team/demo`.
 `/` explicitly selects the root application. A missing application is an error,

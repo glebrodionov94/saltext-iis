@@ -25,10 +25,16 @@ if ($p.mutating -and $null -ne $p.site) {
     }
 }
 """
+_ROW = "@{extension=$entry['fileExtension']; mime_type=$entry['mimeType']}"
 _READ = _FIND + """
 if ($null -ne $entry) {
-    @{extension=$entry['fileExtension']; mime_type=$entry['mimeType']}
+    """ + _ROW + """
 } else { $null }
+"""
+_LIST = collection.SCOPE + """
+,@(foreach ($entry in $items) {
+    """ + _ROW + """
+})
 """
 _WRITE = _FIND + """
 if (($null -eq $entry) -ne ($null -eq $p.before)) { throw 'Mapping changed' }
@@ -50,10 +56,17 @@ $true
 """
 
 
+_EXTENSION = re.compile(r"\.[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*")
+
+
+def _scope(site):
+    return {"site": collection.scope(site), "section": "system.webServer/staticContent"}
+
+
 def target(extension, site):
-    if not re.fullmatch(r"\.[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*", collection.text(extension, "extension")):
+    if not _EXTENSION.fullmatch(collection.text(extension, "extension")):
         raise SaltInvocationError("Expected a dotted file extension")
-    return {"extension": extension, "site": collection.scope(site), "section": "system.webServer/staticContent"}
+    return dict(_scope(site), extension=extension)
 
 
 _TOKEN = r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}"
@@ -66,16 +79,34 @@ def mapping(extension, mime_type):
     return {"extension": extension, "mime_type": mime_type}
 
 
-def read(payload):
-    row = backend.run(_READ, payload)
-    if row is not None and not (
+def _validate(row):
+    if not (
         isinstance(row, dict) and row.keys() == {"extension", "mime_type"}
-        and isinstance(row["extension"], str)
-        and row["extension"].lower() == payload["extension"].lower()
+        and isinstance(row["extension"], str) and _EXTENSION.fullmatch(row["extension"])
         and isinstance(row["mime_type"], str) and _MIME.fullmatch(row["mime_type"])
     ):
         raise CommandExecutionError("Invalid IIS mapping")
+    return row["extension"].lower()
+
+
+def read(payload):
+    row = backend.run(_READ, payload)
+    if row is not None and _validate(row) != payload["extension"].lower():
+        raise CommandExecutionError("Unexpected IIS mapping")
     return row
+
+
+def inventory(site):
+    rows = backend.run(_LIST, _scope(site))
+    if not isinstance(rows, list):
+        raise CommandExecutionError("Invalid IIS mapping inventory")
+    seen = set()
+    for row in rows:
+        key = _validate(row)
+        if key in seen:
+            raise CommandExecutionError("Duplicate IIS mapping")
+        seen.add(key)
+    return rows
 
 
 def plan(row, desired):

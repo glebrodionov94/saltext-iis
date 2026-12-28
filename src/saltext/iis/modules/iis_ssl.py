@@ -5,11 +5,25 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import c_ssl as _resource
 
 __virtualname__ = "iis_ssl"
-__func_alias__ = {"set_": "set"}
+__func_alias__ = {"set_": "set", "list_": "list"}
 
 
 def __virtual__():
     return _backend.virtual(__virtualname__)
+
+
+def list_():
+    """
+    Return local SSL access overrides across sites, or [] if none exist.
+    Inherited sites are omitted. An explicit zero has an empty bindings list.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_ssl.list
+    """
+    return _resource.inventory()
 
 
 def get(site):
@@ -22,10 +36,7 @@ def get(site):
 
         salt '*' iis_ssl.get site=Demo
     """
-    current = _resource.read(site)
-    if current["local"]:
-        return {"site": site, "bindings": _resource.decode(current["value"])}
-    return None
+    return _resource.project(site, _resource.read(site))
 
 
 def test(site, bindings):

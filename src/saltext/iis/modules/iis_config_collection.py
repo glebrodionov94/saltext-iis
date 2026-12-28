@@ -4,11 +4,27 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import d_config_collection as _resource
 
 __virtualname__ = "iis_config_collection"
-__func_alias__ = {"set_": "set"}
+__func_alias__ = {"set_": "set", "list_": "list"}
 
 
 def __virtual__():
     return _backend.virtual(__virtualname__)
+
+
+def list_(collection, location=None):
+    """Return effective request-filtering entries in IIS order, or an empty list.
+
+    Use verbs, fileExtensions, hiddenSegments or headerLimits. Each row
+    matches get, including the conservative local ownership flag. Omit
+    location for server scope.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_config_collection.list collection=verbs location='Default Web Site'
+    """
+    return _resource.inventory(collection, location)
 
 
 def get(collection, key, location=None):

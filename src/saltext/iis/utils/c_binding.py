@@ -200,6 +200,19 @@ def locate(data, selector):
     return matches[0] if matches else None
 
 
+def lookup(selector, *, tls):
+    # Unlike mutation checks, a read must not claim endpoints on other sites.
+    data = observe(None, tls, read_only=True)
+    site = selector["site"].lower()
+    if sum(name.lower() == site for name in data["sites"]) > 1:
+        raise CommandExecutionError("Ambiguous IIS site")
+    scoped = [row for row in data["items"] if row["site"].lower() == site]
+    row = locate({"items": scoped}, selector)
+    if row is not None:
+        row = {key: row[key] for key in ("site", "protocol", "binding", "ssl_flags")}
+    return row, data["ssl"]
+
+
 def dedicated(data, row, exclude=None):
     port = parts(row["binding"])[1]
     try:

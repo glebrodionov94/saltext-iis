@@ -1,5 +1,10 @@
 # iis_config_collection
 
+`list(collection, location=None)` returns effective entries in IIS order, or `[]`.
+Rows have the same fields as `get`: `key`, `local` and, where applicable,
+`allowed` or `size_limit`. Masked entries are absent. An unsupported key or
+ambiguous match fails the read rather than returning a partial inventory.
+
 `get`, `test`, `set` and `remove` target one `add` element of
 `system.webServer/security/requestFiltering` at [AppHost scope](d-config.md).
 `collection` selects `verbs` (key = verb), `fileExtensions` (key includes dot),

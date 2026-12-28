@@ -1,5 +1,9 @@
 # iis_delegation
 
+`list(location=None)` reads only the supported sections below, sorted by
+section name. Each row includes `section` in addition to the three `get`
+fields. A failed section read fails inventory instead of omitting policy.
+
 `get` returns IIS `override_mode` (including Inherit), `effective` (Allow/Deny)
 and `locked`. Like IisFeatureDelegation, `test` and `set` compare effective policy.
 An inherited match is not pinned. No explicit Inherit reset or section clearing.

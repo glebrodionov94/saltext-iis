@@ -4,11 +4,27 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import e_handler as _resource
 
 __virtualname__ = "iis_handler"
-__func_alias__ = {"set_": "set"}
+__func_alias__ = {"set_": "set", "list_": "list"}
 
 
 def __virtual__():
     return _backend.virtual(__virtualname__)
+
+
+def list_(site=None, application=None, configuration_scope="apphost"):
+    """Return handler dicts in IIS order, or an empty list.
+
+    AppHost includes inherited mappings. With site and application,
+    web_config lists local additions only. Unsupported mappings return
+    just name and supported=False, never processor arguments.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_handler.list site=Example application=/demo configuration_scope=web_config
+    """
+    return _resource.inventory(site, application, configuration_scope)
 
 
 def get(name, site=None, application=None, configuration_scope="apphost"):

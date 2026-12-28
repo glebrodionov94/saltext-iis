@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5 — 2026-12-28
+
+- Add read-only `get` for bindings, certificate assignments, backups and workers.
+- Add `list` for handlers, MIME types, FastCGI mappings, configuration collections, delegation and SSL requirements.
 
 ### 0.1.0.dev2
 

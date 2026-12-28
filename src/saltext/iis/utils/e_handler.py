@@ -31,7 +31,7 @@ _OPTIONS = {
                          r"(?:[\w.+()~-]+(?: [\w.+()~-]+)*\\)*[\w.+()~-]+(?: [\w.+()~-]+)*\.(?:exe|dll)"),
 }
 
-_LEGACY = collection.SCOPE + """
+SITE_SCOPE = collection.SCOPE + """
 # IsLocallyStored is true even for AppHost entries inherited from the
 # server into a location in the same file. Treat any root collision as
 # inherited, including a possible explicit site override.
@@ -42,6 +42,35 @@ if ($null -ne $p.site) {
         [void]$parentNames.Add($parent['name'])
     }
 }
+"""
+# Inventory discards the entire row before it can cross the PowerShell
+# boundary if any option (notably scriptProcessor arguments) is unsupported.
+PROJECT_ROW = """
+    $row = @{}
+    if ($null -ne $p.site) { $row._inherited = $parentNames.Contains($entry['name']) }
+    foreach ($attribute in $p.attributes.PSObject.Properties) {
+        $key = $attribute.Name
+        $value = $entry[$attribute.Value]
+        if ($p.inventory -and $null -eq $value) {
+            $row = @{name=$entry['name']; supported=$false}
+            break
+        }
+        $pattern = $p.options.$key
+        if ($pattern -and $value -and ($value -cmatch '[^\\x00-\\x7f]' -or
+            $value -notmatch ('^(?:' + $pattern + ')\\z'))) {
+            if (!$p.inventory) { throw 'Unsupported handler option' }
+            $row = @{name=$entry['name']; supported=$false}
+            break
+        }
+        if ($key -in @('resource_type','require_access')) {
+            $value = $p.enums.$key[[int]$value]
+            if ($p.inventory -and $null -eq $value) {
+                $row = @{name=$entry['name']; supported=$false}
+                break
+            }
+        }
+        $row[$key] = $value
+    }
 """
 _ROW = """
 $entry = $null
@@ -58,26 +87,20 @@ if (!$p.clear_inherited -and $p.ensure_present -and $null -eq $entry -and $paren
 }
 $row = $null
 if ($null -ne $entry) {
-    $row = @{}
-    if ($null -ne $p.site) { $row._inherited = $parentNames.Contains($p.name) }
-    foreach ($attribute in $p.attributes.PSObject.Properties) {
-        $key = $attribute.Name
-        $value = $entry[$attribute.Value]
-        $pattern = $p.options.$key
-        if ($pattern -and $value -and ($value -cmatch '[^\\x00-\\x7f]' -or
-            $value -notmatch ('^(?:' + $pattern + ')\\z'))) {
-            throw 'Unsupported handler option'
-        }
-        if ($key -in @('resource_type','require_access')) {
-            $value = $p.enums.$key[[int]$value]
-        }
-        $row[$key] = $value
-    }
+""" + PROJECT_ROW + """
 }
 """
 
-FIND = _LEGACY + _ROW
+FIND = SITE_SCOPE + _ROW
 _APP_FIND = handler_scope.APPHOST + _ROW
+
+_LIST = """
+$rows = @(foreach ($entry in $items) {
+""" + PROJECT_ROW + """
+    $row
+})
+@{rows=$rows}
+"""
 
 UPDATE = """
 if ($parentNames.Contains($p.name)) { throw 'Refusing inherited handler change' }
@@ -123,7 +146,12 @@ $true
 
 
 def target(name, site, application=None, configuration_scope="apphost", clear_inherited=None):
-    return dict(name=collection.text(name, "handler name"), site=collection.scope(site),
+    return dict(scope_payload(site, application, configuration_scope, clear_inherited),
+                name=collection.text(name, "handler name"))
+
+
+def scope_payload(site, application=None, configuration_scope="apphost", clear_inherited=None):
+    return dict(site=collection.scope(site),
                 section="system.webServer/handlers", attributes=_ATTRIBUTES, enums=_ENUMS,
                 options=_OPTIONS, **handler_scope.scope(site, application, configuration_scope, clear_inherited))
 
@@ -186,16 +214,19 @@ def validate(row, payload):
         and isinstance(row["allow_path_info"], bool)
         and type(row["response_buffer_limit"]) is int
         and 0 <= row["response_buffer_limit"] <= 4294967295
-        and all(row[k] in options for k, options in _ENUMS.items())
         and all(isinstance(row[k], str) for k in _ATTRIBUTES if k not in (
             "allow_path_info", "response_buffer_limit"
         ))
     ):
         raise CommandExecutionError("Unexpected IIS handler")
-    if row is not None:
-        for key, pattern in _OPTIONS.items():
-            if row[key] and not re.fullmatch(pattern, row[key], re.ASCII | re.IGNORECASE):
-                raise CommandExecutionError("Unsupported IIS handler option")
+    if row is not None and (
+        any(row[k] not in options for k, options in _ENUMS.items())
+        or any(row[k] and not re.fullmatch(pattern, row[k], re.ASCII | re.IGNORECASE)
+               for k, pattern in _OPTIONS.items())
+    ):
+        if payload.get("inventory"):
+            return {"name": row["name"], "supported": False}
+        raise CommandExecutionError("Unsupported IIS handler option")
     return row
 
 
@@ -205,6 +236,35 @@ def read(payload):
 
 def project(row):
     return None if row is None else {key: row[key] for key in _ATTRIBUTES}
+
+
+def inventory_rows(snapshot):
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("rows"), list):
+        raise CommandExecutionError("Unexpected IIS handler inventory")
+    seen = set()
+    for row in snapshot["rows"]:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name or not name.isprintable() or name in seen:
+            raise CommandExecutionError("Invalid or duplicate IIS handler name")
+        seen.add(name)
+        if "supported" in row and (row.keys() != {"name", "supported"} or row["supported"] is not False):
+            raise CommandExecutionError("Unexpected IIS handler summary")
+        yield row
+
+
+def inventory(site, application, configuration_scope):
+    payload = dict(scope_payload(site, application, configuration_scope), name=None, inventory=True)
+    if configuration_scope == "web_config":
+        snapshot = handler_scope.web_inventory(payload)
+    else:
+        scope = handler_scope.APPHOST if application else SITE_SCOPE
+        snapshot = backend.run(scope + _LIST, payload)
+    result = []
+    for row in inventory_rows(snapshot):
+        if "supported" not in row:
+            row = validate(row, dict(payload, name=row["name"]))
+        result.append(row if "supported" in row else project(row))
+    return result
 
 
 def local_changes(row, changes):

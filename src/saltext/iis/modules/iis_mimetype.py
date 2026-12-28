@@ -4,11 +4,26 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import e_mimetype as _resource
 
 __virtualname__ = "iis_mimetype"
-__func_alias__ = {"set_": "set"}
+__func_alias__ = {"set_": "set", "list_": "list"}
 
 
 def __virtual__():
     return _backend.virtual(__virtualname__)
+
+
+def list_(site=None):
+    """Return effective MIME mapping dictionaries or [] for an empty collection.
+
+    Omit site for server scope. A site includes inherited AppHost mappings.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_mimetype.list
+        salt '*' iis_mimetype.list site=Demo
+    """
+    return _resource.inventory(site)
 
 
 def get(extension, site=None):

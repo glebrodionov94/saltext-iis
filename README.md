@@ -2,7 +2,7 @@
 
 Salt execution modules and declarative states for Microsoft Internet Information Services on Windows. The extension runs on the IIS server. It uses Windows PowerShell and Microsoft.Web.Administration directly; neither DSC nor Salt's `win_iis` is called.
 
-**Development build.** The [API index](docs/api.md) lists 83 execution functions and 31 states. Function availability does not imply full parameter compatibility with DSC or `win_iis`. Review the resource-specific limitations before deploying. No stable release is declared.
+**[Release 0.5](https://github.com/glebrodionov94/saltext-iis/releases/tag/v0.5).** The [API index](docs/api.md) lists 93 execution functions and 31 states. Function availability does not imply full parameter compatibility with DSC or `win_iis`. Review the resource-specific limitations before deploying.
 
 ## Requirements
 

@@ -15,13 +15,24 @@ _SECTIONS = frozenset(d_config.FIELDS) | {
 }
 _MODES = ("Allow", "Deny")
 
-_READ = d_config.SECTION + r"""
-$section = Resolve-Section $p.section
-@{
-    override_mode = $section.OverrideMode.ToString()
-    effective = $section.OverrideModeEffective.ToString()
-    locked = $section.IsLocked
+_POLICY = d_config.SECTION + r"""
+function Get-Policy($name) {
+    $section = Resolve-Section $name
+    @{
+        override_mode = $section.OverrideMode.ToString()
+        effective = $section.OverrideModeEffective.ToString()
+        locked = $section.IsLocked
+    }
 }
+"""
+
+_READ = _POLICY + "Get-Policy $p.section"
+_LIST = _POLICY + r"""
+,@(foreach ($name in $p.sections) {
+    $row = Get-Policy $name
+    $row.section = $name
+    $row
+})
 """
 
 _WRITE = d_config.SECTION + r"""
@@ -49,8 +60,24 @@ def target(section, location):
 
 
 def read(selection):
-    data = backend.run(_READ, selection)
-    if (not isinstance(data, dict) or data.keys() != {"override_mode", "effective", "locked"}
+    return _validate_policy(backend.run(_READ, selection))
+
+
+def inventory(location):
+    sections = sorted(_SECTIONS)
+    rows = backend.run(_LIST, {"sections": sections, "location": d_config.location_path(location)})
+    if not isinstance(rows, list) or len(rows) != len(sections):
+        raise CommandExecutionError("Unexpected IIS delegation response")
+    for section, row in zip(sections, rows):
+        _validate_policy(row, section)
+    return rows
+
+
+def _validate_policy(data, section=None):
+    keys = {"override_mode", "effective", "locked"}
+    if section is not None:
+        keys.add("section")
+    if (not isinstance(data, dict) or data.keys() != keys or data.get("section") != section
             or data["override_mode"] not in (*_MODES, "Inherit")
             or data["effective"] not in _MODES or type(data["locked"]) is not bool):
         raise CommandExecutionError("Unexpected IIS delegation response")
