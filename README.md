@@ -2,7 +2,7 @@
 
 Salt execution modules and declarative states for Microsoft Internet Information Services on Windows. The extension runs on the IIS server. It uses Windows PowerShell and Microsoft.Web.Administration directly; neither DSC nor Salt's `win_iis` is called.
 
-**Development build.** The [API index](docs/api.md) lists 76 execution functions and 29 states. Function availability does not imply full parameter compatibility with DSC or `win_iis`. Review the resource-specific limitations before deploying. No stable release is declared.
+**Development build.** The [API index](docs/api.md) lists 83 execution functions and 31 states. Function availability does not imply full parameter compatibility with DSC or `win_iis`. Review the resource-specific limitations before deploying. No stable release is declared.
 
 ## Requirements
 
@@ -40,6 +40,10 @@ web-pool-policy:
 ```
 
 For `web_pool.sls`, first run `salt-call --local state.apply web_pool test=True`. Inspect `changes` before applying without test mode. A changed state returns `result: null` during preview. A matching state returns `result: true` and empty `changes`. The execution equivalent is `salt-call --local iis_apppool.set name=WebPool 'settings={queueLength: 1500}' test=True`. Execution `.test` compares a desired configuration; the `test=True` argument previews a mutating operation.
+
+## ISAPI publications
+
+[ISAPI/CGI restrictions](docs/isapi-cgi.md) are server-wide, keyed by executable path. [Handler mappings](docs/e-handler.md) select which application processes a request. Configuring a handler does not authorize or install the binary. See the [migration example](docs/isapi-migration.md) and [isolated lab guide](docs/isapi-lab.md).
 
 ## Operational boundaries
 

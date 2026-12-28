@@ -18,7 +18,7 @@ def expected(api):
             for names, column in zip(groups, columns):
                 for name in re.findall(r"`(\w+)`", column):
                     names.add(module.split("`")[1] + "." + name)
-    if list(map(len, groups)) != [76, 29]:
+    if list(map(len, groups)) != [83, 31]:
         raise ValueError("API inventory changed; review expected coverage")
     return groups
 

@@ -1,6 +1,6 @@
 # IIS resource index
 
-Development API: 76 execution functions and 29 state functions. Follow a resource link for parameters, examples and limitations.
+Development API: 83 execution functions and 31 state functions. Follow a resource link for parameters, examples and limitations.
 
 | Module | Execution functions | State functions |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ Development API: 76 execution functions and 29 state functions. Follow a resourc
 | [`iis_vdir`](b-vdir.md) | `get`, `test`, `set`, `remove`, `list` | `present`, `absent` |
 | [`iis_config`](d-config.md) | `get`, `test`, `set`, `get_many`, `set_many` | `configured`, `batch_configured` |
 | [`iis_config_collection`](d-config_collection.md) | `get`, `test`, `set`, `remove` | `present`, `absent` |
+| [`iis_isapi_cgi`](isapi-cgi.md) | `list`, `get`, `test`, `set`, `remove`, `allow`, `deny` | `present`, `absent` |
 | [`iis_handler`](e-handler.md) | `get`, `test`, `set`, `remove` | `present`, `absent` |
 | [`iis_delegation`](d-delegation.md) | `get`, `test`, `set` | `configured` |
 | [`iis_logging`](e-logging.md) | `get`, `test`, `set` | `configured` |
