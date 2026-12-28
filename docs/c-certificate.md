@@ -12,7 +12,13 @@ ID only, not a guarantee of safe removal.
 host header. It returns the same metadata as `list`, or `None` if the site,
 endpoint or exact registration is absent. Ambiguous matches raise an error.
 
+`iis_certificate.test` checks the exact endpoint, 40-digit hexadecimal
+thumbprint and store (`My` by default, or `WebHosting`). The comparison
+ignores case. A missing or different assignment returns `False`. A match
+does not imply ownership, certificate validity or permission to unbind.
+
 ```bash
+salt '*' iis_certificate.test site=Demo port=8443 host_header=demo.example.org thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01 store=My
 salt '*' iis_certificate.get site=Demo port=8443 host_header=demo.example.org
 ```
 

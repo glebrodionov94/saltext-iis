@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6 (unreleased)
+
+- Add server version, information, installed IIS features and selective inventory.
+- Add explicit pool recycling, guarded backup restore, binding reconciliation and configuration checks for bindings, certificate assignments and containers.
+
 ## 0.5 — 2026-12-28
 
 - Add read-only `get` for bindings, certificate assignments, backups and workers.

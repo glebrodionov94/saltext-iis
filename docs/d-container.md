@@ -3,6 +3,15 @@
 `get(name, container, settings)` selects a non-empty list of names. `set` takes
 a mapping. Use `container_name` in the state so the Salt label stays independent.
 
+`iis_container.test(name, container, settings)` accepts the same non-empty
+mapping as `set`. It reads only the requested fields and returns `True` if
+all match, `False` if any differ or the container is absent. Invalid fields
+or values are errors.
+
+```bash
+salt '*' iis_container.test name=DefaultAppPool container=AppPools settings='{"queueLength":1000}'
+```
+
 ```yaml
 pool-queue:
   iis_container.configured:

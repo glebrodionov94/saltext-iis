@@ -23,6 +23,20 @@ def get(name, container, settings):
     return _resource.read(_resource.select(name, container, settings))
 
 
+def test(name, container, settings):
+    """Return True if all settings in the non-empty mapping match.
+    Ignore unspecified fields. A missing site or application pool returns False.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_container.test name=DefaultAppPool container=AppPools settings='{"queueLength":1000}'
+    """
+    target = _resource.select(name, container, settings, write=True)
+    return _resource.read(target) == settings
+
+
 def set_(name, container, settings, test=False):
     """Return planned or verified changes; no explicit pool restart.
 

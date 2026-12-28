@@ -5,7 +5,7 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import c_binding as _resource
 
 __virtualname__ = "iis_binding"
-__func_alias__ = {"list_": "list"}
+__func_alias__ = {"list_": "list", "set_": "set"}
 
 
 def __virtual__():
@@ -40,6 +40,23 @@ def get(site, protocol="http", ip_address="*", port=None, host_header=""):
     selector = _resource.endpoint(site, protocol, ip_address, port, host_header)
     row, _ = _resource.lookup(selector, tls=False)
     return row
+
+
+def test(site, protocol="http", ip_address="*", port=None, host_header="", ssl_flags=None):
+    """
+    Return True if this exact endpoint exists and any supplied SSL mask matches.
+    Omit ssl_flags to ignore the mask. Missing sites and endpoints return False.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_binding.test site=Demo protocol=https host_header=demo.example.org ssl_flags=1
+    """
+    selector = _resource.endpoint(site, protocol, ip_address, port, host_header,
+                                  0 if ssl_flags is None else ssl_flags)
+    row, _ = _resource.lookup(selector, tls=False)
+    return row is not None and (ssl_flags is None or row["ssl_flags"] == ssl_flags)
 
 
 _WRITE = _resource.GUARD + r"""
@@ -115,6 +132,21 @@ def create(site, protocol="http", ip_address="*", port=None, host_header="", ssl
         if old:
             row = old if ssl_flags is None else dict(old, ssl_flags=ssl_flags)
         return _change(data, old, row, test)
+
+
+def set_(site, protocol="http", ip_address="*", port=None, host_header="", ssl_flags=None, test=False):
+    """
+    Ensure the exact endpoint as in ``create``. Return planned or verified
+    changes, empty on repeat. Omitted ssl_flags preserves existing flags.
+    Use ``modify`` to move a binding; this operation never selects a source.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_binding.set site=Demo port=8080 test=True
+    """
+    return create(site, protocol, ip_address, port, host_header, ssl_flags, test)
 
 
 def modify(site, binding, protocol="http", ip_address=None, port=None, host_header=None,

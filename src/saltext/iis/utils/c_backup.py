@@ -1,4 +1,4 @@
-"""Validate named IIS configuration backup metadata without reading backup contents."""
+"""Validate manual IIS backups and prepare private restore checks."""
 
 import re
 
@@ -66,3 +66,123 @@ def validate(name):
 
 def find(rows, name):
     return next((row for row in rows if row["name"].lower() == name.lower()), None)
+
+
+# Validate the local tree before querying the provider. Only a standard,
+# administrator-controlled manual snapshot is eligible for server-wide restore.
+_LOCAL = r"""
+function Assert-LocalItem($file, [bool]$directory) {
+    $entry = Get-Item -LiteralPath $file -Force
+    if ($entry.PSIsContainer -ne $directory -or
+        ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (!$directory -and $entry.LinkType)) { throw 'Unsafe IIS path' }
+    $acl = Get-Acl -LiteralPath $file
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18','S-1-5-32-544',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')) {
+        throw 'Unexpected owner'
+    }
+}
+$base = Join-Path $env:SystemRoot 'System32\inetsrv'
+$live = Join-Path $base 'config'
+$root = Join-Path $base 'backup'
+if ($env:SystemRoot -notmatch '^[A-Za-z]:\\') { throw 'Nonlocal Windows path' }
+foreach ($folder in $env:SystemRoot,(Join-Path $env:SystemRoot 'System32'),$base,$live,$root,(Join-Path $root $p.name)) {
+    Assert-LocalItem $folder $true
+}
+$files = @('applicationHost.config','administration.config','redirection.config')
+foreach ($file in $files) { Assert-LocalItem (Join-Path $live $file) $false }
+$shared = $sm.GetRedirectionConfiguration().GetSection('configurationRedirection').GetAttributeValue('enabled')
+if ($shared -isnot [bool] -or $shared) { throw 'Local configuration required' }
+"""
+
+_SNAPSHOT = _LOCAL + TARGET + r"""
+if (!$safe -or $found.Count -ne 1 -or $found[0].name -cnotmatch '^[A-Za-z0-9_.-]+$' -or
+    ![string]::Equals($found[0].name, $p.name, [StringComparison]::OrdinalIgnoreCase) -or
+    @(Get-ChildItem -LiteralPath $root -Force -Directory | Where-Object { $_.Name -ceq $found[0].name }).Count -ne 1) { throw 'Unknown backup' }
+if (@(Get-ChildItem -LiteralPath $path -Force).Count -ne $files.Count) { throw 'Unexpected files' }
+$settings = [Xml.XmlReaderSettings]::new()
+$settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+$settings.XmlResolver = $null
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $manifest = $found[0].name + ':' + $found[0].created_utc
+    $hashes = @{}
+    foreach ($file in $files) {
+        $source = Join-Path $path $file
+        Assert-LocalItem $source $false
+        $stream = [IO.File]::OpenRead($source)
+        try {
+            $hashes[$file] = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+            $manifest += ':' + $hashes[$file]
+            $stream.Position = 0
+            $reader = [Xml.XmlReader]::Create($stream, $settings)
+            try {
+                $doc = [Xml.XmlDocument]::new()
+                $doc.XmlResolver = $null
+                $doc.Load($reader)
+            } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+        if (!$doc.SelectSingleNode('/configuration') -or $doc.SelectSingleNode('//*[@configSource]')) {
+            throw 'Invalid configuration'
+        }
+        if ($file -eq 'redirection.config') {
+            $redirect = $doc.SelectSingleNode('/configuration/configurationRedirection')
+            $unexpected = @($doc.SelectNodes('/configuration/*') | Where-Object {
+                $_.Name -cnotin 'configSections','configProtectedData','configurationRedirection'
+            })
+            $unsafe = @($redirect.Attributes | Where-Object {
+                $_.Name -cnotin 'enabled','path','userName','password','enableUncPolling','pollingPeriod' -or
+                    ($_.Name -ceq 'enabled' -and $_.Value -ne 'false')
+            })
+            if ($doc.SelectNodes('/configuration/configurationRedirection').Count -ne 1 -or
+                $unexpected.Count -or $unsafe.Count -or $redirect.SelectSingleNode('*')) {
+                throw 'Invalid backup redirection'
+            }
+        } elseif (!$doc.SelectSingleNode('/configuration/configSections')) {
+            throw 'Missing section declarations'
+        }
+        if ($file -eq 'applicationHost.config') {
+            foreach ($section in 'sites','applicationPools') {
+                if ($doc.SelectNodes("/configuration/system.applicationHost/$section").Count -ne 1) {
+                    throw 'Missing or duplicate section'
+                }
+            }
+            $mapped = [Microsoft.Web.Administration.ServerManager]::new([string]$source)
+            try {
+                if ($null -eq $mapped.Sites -or $null -eq $mapped.ApplicationPools -or
+                    $mapped.Sites.Count -ne $doc.SelectNodes('/configuration/system.applicationHost/sites/site').Count -or
+                    $mapped.ApplicationPools.Count -ne $doc.SelectNodes('/configuration/system.applicationHost/applicationPools/add').Count) {
+                    throw 'Invalid application host snapshot'
+                }
+            } finally { $mapped.Dispose() }
+        }
+    }
+    $token = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest))).Replace('-', '')
+} finally { $sha.Dispose() }
+"""
+
+PREFLIGHT = _SNAPSHOT + "@{name=$found[0].name; token=$token}"
+
+
+RECHECK = _SNAPSHOT + r"""
+if ($found[0].name -cne $p.name -or $token -cne $p.token) { throw 'Backup changed' }
+"""
+
+VERIFY = RECHECK + r"""
+foreach ($file in $files) {
+    $hash = Get-FileHash -LiteralPath (Join-Path $live $file) -Algorithm SHA256
+    if ($hash.Hash -cne $hashes[$file]) { throw 'Configuration differs from snapshot' }
+}
+if ($null -eq $sm.Sites -or $null -eq $sm.ApplicationPools) { throw 'Cannot read restored configuration' }
+$true
+"""
+
+
+def snapshot(data, name):
+    if (not isinstance(data, dict) or set(data) != {"name", "token"}
+            or not isinstance(data["name"], str) or not data["name"].isascii()
+            or data["name"].lower() != name.lower()
+            or not isinstance(data["token"], str) or not re.fullmatch("[A-F0-9]{64}", data["token"])):
+        raise CommandExecutionError("Cannot validate IIS restore snapshot")
+    return data

@@ -1,6 +1,6 @@
-"""Manage named IIS configuration backups without restoring or restarting IIS."""
+"""Manage named IIS configuration backups and explicit server-wide restores."""
 
-from salt.exceptions import CommandExecutionError as _Error
+from salt.exceptions import CommandExecutionError as _Error, SaltInvocationError as _Invalid
 from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import c_backup as _resource
 
@@ -105,3 +105,35 @@ def remove(name, test=False):
         salt '*' iis_backup.remove name=Demo-001 test=True
     """
     return _change(name, False, test)
+
+
+_RESTORE = _resource.RECHECK + r"""
+Restore-WebConfiguration -Name $found[0].name -Confirm:$false -WarningAction Stop -ErrorAction Stop
+$true
+"""
+
+
+def restore(name, confirm=False, test=False):
+    """
+    Restore a manual IIS configuration backup server-wide. Return action changes.
+    Preview validates without restoring. Apply requires confirm=True and may
+    interrupt all sites. Every confirmed invocation repeats the operation.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt 'web01' iis_backup.restore name=Demo-001 test=True
+    """
+    _backend.check_test(test)
+    _resource.validate(name)
+    if type(confirm) is not bool or (not test and not confirm):
+        raise _Invalid("confirm must be boolean and True for server-wide IIS restore")
+    target = _resource.snapshot(_backend.run(_resource.PREFLIGHT, {"name": name}), name)
+    if not test:
+        with _backend.locked():
+            if _backend.run(_RESTORE, target) is not True:
+                raise _Error("IIS restore not confirmed; inspect server before retrying")
+            if _backend.run(_resource.VERIFY, target) is not True:
+                raise _Error("IIS restore verification failed; inspect server before retrying")
+    return {"changes": {"restore": {"name": target["name"], "scope": "server"}}}

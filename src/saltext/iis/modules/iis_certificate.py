@@ -43,6 +43,23 @@ def get(site, ip_address="*", port=443, host_header=""):
     return _resource.lookup(selector)
 
 
+def test(site, thumbprint, store="My", ip_address="*", port=443, host_header=""):
+    """
+    Return True only for an exact HTTPS assignment with this thumbprint and
+    store. Missing assignments return False. This does not check ownership,
+    certificate validity or private keys.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_certificate.test site=Demo port=8443 thumbprint=ABCDEF0123456789ABCDEF0123456789ABCDEF01
+    """
+    cert = _resource.certificate(thumbprint, store)
+    current = get(site, ip_address, port, host_header)
+    return current is not None and all(current[key] == value for key, value in cert.items())
+
+
 _ADD = _binding.GUARD + _resource.CHECK + r"""
 if (!$valid) { throw 'Certificate unavailable or invalid' }
 $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
