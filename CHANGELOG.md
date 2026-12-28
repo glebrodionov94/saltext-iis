@@ -2,4 +2,4 @@
 
 ## Unreleased
 
-- Added the repository structure, design notes and proposed IIS API. No runtime functionality.
+- Added the IIS execution and state API, Windows backend, resource guides and installed-wheel acceptance checks.

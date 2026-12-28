@@ -1,6 +1,21 @@
 # Test strategy
 
-These directories are reserved for future tests. No suites are implemented yet.
+Run these commands from outside the source tree against an isolated wheel installation. Use Salt's bundled Python and an absolute lab configuration path. The private config uses `id: iis-wheel-test`, `file_client: local`, no winrepo remotes, and paths under `LAB` for root, caches, PKI, logs, socket, extension_modules, files and pillar. Do not reuse a service config.
+
+The mapped MWA tests require IIS. Set `SALTEXT_IIS_MAPPED=1` for the test process on Windows; otherwise these cases are skipped. They use a temporary configuration, not the live one.
+
+```powershell
+$env:SALTEXT_IIS_MAPPED = "1"
+& $py -m unittest discover -s "$repo/tests/unit"
+& $py "$repo/tests/functional/check_loaders.py" "$lab/conf/minion" $site "$repo/docs/api.md"
+& $py -m unittest discover -s "$repo/tests/integration" -p test_transport.py
+```
+
+Check the exit code after each command. `$site` is the installed wheel target in the process-only `PYTHONPATH`. The transport probe opens IIS read-only. The following **writes IIS**; run only on a disposable authorized host. It creates a unique pool, renders an SLS and exercises preview, apply and repeat for creation and removal. If it stops early, inspect the printed pool ID and private SLS before any cleanup.
+
+```powershell
+& $py "$repo/tests/integration/sls_lifecycle.py" $lab $saltCall --allow-disposable-pool
+```
 
 | Directory | Evidence required |
 | --- | --- |

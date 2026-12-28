@@ -1,8 +1,8 @@
-# Roadmap
+# Release checklist
 
-- [x] Reserve the package layout and record the [API proposal](api.md).
-- [ ] Pin reference revisions. Compare schemas, defaults, Get/Test/Set logic, helpers and tests with both Salt modules. Record differences per parameter.
-- [ ] Define resource identifiers, reset semantics, error handling and secret redaction. Select a backend on Windows.
-- [ ] Pilot `iis_apppool` through both Salt loaders. Verify preview, apply, repeat, drift correction and cleanup.
-- [ ] Expand by resource family. Check site, binding and certificate ownership together.
-- [ ] Document supported versions and verify the packaged extension before release.
+- [x] Inventory the proposed execution and state names.
+- [x] Implement the resource families and verify discovery through Salt on Windows.
+- [x] Exercise a private SLS lifecycle with preview, write, readback, repeat and cleanup.
+- [ ] Complete per-parameter reference coverage and document intentional deviations.
+- [ ] Validate server-wide changes on a dedicated disposable server, including effective inheritance and FastCGI processing.
+- [ ] Qualify the exact stable artifact, service environment, permissions, upgrade and rollback on each supported platform.
