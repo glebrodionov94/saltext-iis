@@ -12,18 +12,25 @@ def __virtual__():
     return _backend.virtual(__virtualname__)
 
 
-def get(name):
+def get(name, config_only=False):
     """
     Return a pool with runtime state, application links, is_application_default
-    and safe settings, or None when absent.
+    and safe settings, or None when absent. With config_only=True return only
+    explicit, replayable local attributes as a settings mapping for set. Omit
+    inherited values, schedules, runtime files, credentials and unsupported values.
 
     CLI Example:
 
     .. code-block:: bash
 
         salt '*' iis_apppool.get name=Web
+        salt '*' iis_apppool.get name=Web config_only=True
     """
-    row = _backend.run(_pool.READ_POOLS, _pool.query(_pool.pool_name(name)))
+    request = _pool.query(_pool.pool_name(name), config_only)
+    if config_only:
+        row = _backend.run(_pool.READ_CONFIG, request)
+        return None if _pool.confirmed(row, "absent") else _pool.config_settings(row, name)
+    row = _backend.run(_pool.READ_POOLS, request)
     return None if _pool.confirmed(row, "absent") else _pool.project(row, name)
 
 
@@ -168,6 +175,21 @@ def restart(name, test=False):
     .. code-block:: bash
 
         salt '*' iis_apppool.restart name=Web test=True
+    """
+    return recycle(name, test=test)
+
+
+def recycle(name, test=False):
+    """
+    Recycle a started pool on every call. Absent, stopped or unstable pools
+    fail even in preview. Return planned changes with test=True, otherwise
+    check IIS acceptance and Started state, not worker replacement.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_apppool.recycle name=Web test=True
     """
     return _action(name, "Started", test, recycle=True)
 

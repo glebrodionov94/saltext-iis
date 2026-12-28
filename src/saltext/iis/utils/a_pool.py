@@ -136,6 +136,71 @@ if ($null -eq $p.name) {
 """
 
 
+# Read only literal pool attributes, not MWA effective values or merged collections.
+_CONFIG_PATHS = (*_BOOL, *_NUMBERS, *_DURATIONS, *_CHOICES, *_FLAGS)
+_LOCAL_XML = r"""
+$pool = $sm.ApplicationPools[[string]$p.name]
+if ($null -eq $pool) { return @{absent=$true} }
+if ($sm.GetRedirectionConfiguration().GetSection('configurationRedirection')['enabled']) {
+    throw 'Shared configuration is not supported'
+}
+$xml = [Xml.XmlDocument]::new()
+$xml.XmlResolver = $null
+$options = [Xml.XmlReaderSettings]::new()
+$options.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+$reader = [Xml.XmlReader]::Create("$env:SystemRoot\System32\inetsrv\config\applicationHost.config", $options)
+try { $xml.Load($reader) } finally { $reader.Dispose() }
+"""
+
+EXPLICIT_ATTRIBUTES = r"""
+$sections = $xml.SelectNodes('/configuration/system.applicationHost/applicationPools')
+if ($sections.Count -ne 1 -or $sections[0].HasAttribute('configSource')) {
+    throw 'Cannot identify local pool configuration'
+}
+$entries = @($sections[0].SelectNodes('add') | Where-Object {
+    [string]::Equals($_.GetAttribute('name'), $pool.Name, [StringComparison]::Ordinal)
+})
+if ($entries.Count -ne 1) { throw 'Cannot identify local pool' }
+$explicit = @{}
+foreach ($path in $p.paths) {
+    $parts = $path.Split('.')
+    $node = $entries[0]
+    for ($i=0; $i -lt $parts.Length-1; $i++) {
+        $node = $node.SelectSingleNode($parts[$i])
+        if ($null -eq $node) { break }
+    }
+    if ($null -ne $node -and $node.HasAttribute($parts[-1])) {
+        $explicit[$path] = $node.GetAttribute($parts[-1])
+    }
+}
+@{name=$pool.Name; explicit=$explicit}
+"""
+
+
+READ_CONFIG = _LOCAL_XML + EXPLICIT_ATTRIBUTES
+
+
+def config_settings(row, name):
+    """Decode literal XML values and omit leaves outside the writable subset."""
+    if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
+            or row["name"].casefold() != name.casefold()
+            or not isinstance(row.get("explicit"), dict)):
+        raise CommandExecutionError("Unexpected IIS pool configuration")
+    settings = {}
+    for key, value in row["explicit"].items():
+        if key not in _CONFIG_PATHS or not isinstance(value, str):
+            raise CommandExecutionError("Unexpected IIS pool attribute")
+        if key in _BOOL:
+            value = {"true": True, "false": False}.get(value.lower())
+        elif key in _NUMBERS and re.fullmatch(r"[0-9]{1,10}", value):
+            value = int(value)
+        try:
+            settings[key] = _normalize(key, value)
+        except SaltInvocationError:
+            continue
+    return nested(settings) if settings else {}
+
+
 def nested(settings):
     """Project only known flat keys into a nested mapping."""
     if not isinstance(settings, dict) or not settings or settings.keys() - set(_PATHS):
@@ -191,9 +256,11 @@ def project(row, name=None):
             "settings": nested(row.get("settings"))}
 
 
-def query(name):
+def query(name, config_only=False):
     """Build a fixed projection; caller data never selects configuration paths."""
-    return {"name": name, "paths": list(_PATHS)}
+    if type(config_only) is not bool:
+        raise SaltInvocationError("config_only must be a boolean")
+    return {"name": name, "paths": list(_CONFIG_PATHS if config_only else _PATHS)}
 
 
 def _duration(value, bounds):

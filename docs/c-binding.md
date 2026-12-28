@@ -17,7 +17,16 @@ they do not configure machine-wide protocol policy.
 endpoint is absent. `*` selects the all-addresses binding, not any IP.
 Site and host comparisons ignore case. Ambiguous matches raise an error.
 
+`iis_binding.test` returns `True` for an exact endpoint match. If supplied,
+`ssl_flags` must match the whole mask, including an explicit zero. A missing
+site or endpoint returns `False`. `iis_binding.set` uses the same arguments
+and safeguards as `create`. It adds a missing endpoint on an existing site
+or updates the specified flags in place. It never moves another binding.
+Use `test=True` to preview changes; a repeat returns `{"changes": {}}`.
+
 ```bash
+salt '*' iis_binding.test site=Demo port=8080 host_header=demo.example.org
+salt '*' iis_binding.set site=Demo port=8080 host_header=demo.example.org test=True
 salt '*' iis_binding.get site=Demo port=8080 host_header=demo.example.org
 ```
 
