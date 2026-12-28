@@ -8,6 +8,14 @@ host and application ID. Central-store flags, unknown bits and fallback
 registrations are not exact matches. `managed` reports a matching application
 ID only, not a guarantee of safe removal.
 
+`iis_certificate.get` selects one IIS HTTPS endpoint by site, IP, port and
+host header. It returns the same metadata as `list`, or `None` if the site,
+endpoint or exact registration is absent. Ambiguous matches raise an error.
+
+```bash
+salt '*' iis_certificate.get site=Demo port=8443 host_header=demo.example.org
+```
+
 ```yaml
 demo-sni:
   iis_binding.present:

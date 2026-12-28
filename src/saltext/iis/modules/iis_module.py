@@ -4,11 +4,27 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import e_module as _resource
 
 __virtualname__ = "iis_module"
-__func_alias__ = {"set_": "set"}
+__func_alias__ = {"set_": "set", "list_": "list"}
 
 
 def __virtual__():
     return _backend.virtual(__virtualname__)
+
+
+def list_(site=None):
+    """Return FastCgiModule mappings in IIS order, or an empty list.
+
+    Site results include inherited mappings. Supported rows include the
+    argument-free endpoint status. Unsupported mappings return only name
+    and supported=False. Unreferenced endpoints are not listed.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_module.list site=Example
+    """
+    return _resource.inventory(site)
 
 
 def get(name, site=None):

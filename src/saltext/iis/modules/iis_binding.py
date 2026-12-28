@@ -25,6 +25,23 @@ def list_(site=None):
     return _resource.inventory(site)
 
 
+def get(site, protocol="http", ip_address="*", port=None, host_header=""):
+    """
+    Return one binding as shown by ``list``, or None if the site or binding
+    is absent. The default port is 80 for HTTP and 443 for HTTPS. The IP
+    address ``*`` selects only the all-addresses binding. Ambiguity is an error.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_binding.get site=Demo protocol=https host_header=demo.example.org
+    """
+    selector = _resource.endpoint(site, protocol, ip_address, port, host_header)
+    row, _ = _resource.lookup(selector, tls=False)
+    return row
+
+
 _WRITE = _resource.GUARD + r"""
 $bindings = $sm.Sites[$p.site].Bindings
 if ($null -ne $p.old) {

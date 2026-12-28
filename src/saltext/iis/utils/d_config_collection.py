@@ -14,7 +14,7 @@ _KEYS = {
     "fileExtensions": ("fileExtension", r"\.[A-Za-z0-9_-]+"),
 }
 
-_LOOKUP = d_config.SECTION + r"""
+_ENTRIES = d_config.SECTION + r"""
 $sectionName = 'system.webServer/security/requestFiltering'
 $section = Resolve-Section $sectionName
 function Get-Entries($owner) {
@@ -22,6 +22,33 @@ function Get-Entries($owner) {
     return ,$owner.GetChildElement($p.collection).GetCollection()
 }
 $items = Get-Entries $section
+function Get-EntryRow($entry, $shadowed) {
+    $local = $entry.IsLocallyStored -and !$shadowed
+    $row = @{key=$entry.GetAttributeValue($p.attribute); local=$local}
+    if ($p.collection -eq 'headerLimits') { $row.size_limit = $entry.GetAttributeValue('sizeLimit') }
+    elseif ($p.collection -ne 'hiddenSegments') { $row.allowed = $entry.GetAttributeValue('allowed') }
+    return $row
+}
+"""
+
+_LIST = _ENTRIES + r"""
+$parents = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+if ($null -ne $p.location) {
+    $scope = ''
+    foreach ($part in $p.location.Split('/')) {
+        $parent = $cfg.GetSection($sectionName, $scope)
+        $others = Get-Entries $parent
+        foreach ($other in $others) { [void]$parents.Add($other.GetAttributeValue($p.attribute)) }
+        $scope = ($scope + '/' + $part).TrimStart('/')
+    }
+}
+,@(foreach ($entry in $items) {
+    $shadowed = $parents.Contains($entry.GetAttributeValue($p.attribute))
+    Get-EntryRow $entry $shadowed
+})
+"""
+
+_LOOKUP = _ENTRIES + r"""
 function Find-Entry($entries) {
     foreach ($candidate in $entries) {
         if ([string]::Equals($candidate.GetAttributeValue($p.attribute), $p.key,
@@ -45,10 +72,7 @@ if ($null -ne $p.location) {
 $row = $null
 if ($found.Count -eq 1) {
     $entry = $found[0]
-    $local = $entry.IsLocallyStored -and !$shadowed
-    $row = @{key=$entry.GetAttributeValue($p.attribute); local=$local}
-    if ($p.collection -eq 'headerLimits') { $row.size_limit = $entry.GetAttributeValue('sizeLimit') }
-    elseif ($p.collection -ne 'hiddenSegments') { $row.allowed = $entry.GetAttributeValue('allowed') }
+    $row = Get-EntryRow $entry $shadowed
 }
 """
 
@@ -82,14 +106,22 @@ $true
 """
 
 
-def selector(collection, key, location):
+def _scope(collection, location):
     if not isinstance(collection, str) or collection not in _KEYS:
         raise SaltInvocationError("Use verbs, hiddenSegments, fileExtensions or headerLimits")
-    attr, pattern = _KEYS[collection]
-    if not isinstance(key, str) or not re.fullmatch(pattern, key) or key in (".", ".."):
-        raise SaltInvocationError("Invalid request-filtering key")
-    return {"collection": collection, "key": key, "attribute": attr,
+    return {"collection": collection, "attribute": _KEYS[collection][0],
             "location": d_config.location_path(location)}
+
+
+def _valid_key(collection, key):
+    return isinstance(key, str) and key not in (".", "..") and re.fullmatch(_KEYS[collection][1], key)
+
+
+def selector(collection, key, location):
+    scope = _scope(collection, location)
+    if not _valid_key(collection, key):
+        raise SaltInvocationError("Invalid request-filtering key")
+    return dict(scope, key=key)
 
 
 def _valid_size(value):
@@ -123,13 +155,32 @@ def read(target, for_set=False):
         if for_set:
             raise CommandExecutionError("Cannot replace a masked parent entry")
         return None
+    return _validate_row(target, row)
+
+
+def inventory(collection, location):
+    scope = _scope(collection, location)
+    rows = backend.run(_LIST, scope)
+    if not isinstance(rows, list):
+        raise CommandExecutionError("Unexpected IIS collection response")
+    seen = set()
+    for row in rows:
+        key = _validate_row(scope, row)["key"].lower()
+        if key in seen:
+            raise CommandExecutionError("Ambiguous request-filtering key")
+        seen.add(key)
+    return rows
+
+
+def _validate_row(target, row):
     keys = {"key", "local"}
     if target["collection"] == "headerLimits":
         keys.add("size_limit")
     elif target["collection"] != "hiddenSegments":
         keys.add("allowed")
-    if (not isinstance(row, dict) or row.keys() != keys or not isinstance(row["key"], str)
-            or not row["key"].isascii() or row["key"].lower() != target["key"].lower()
+    if (not isinstance(row, dict) or row.keys() != keys
+            or not _valid_key(target["collection"], row["key"])
+            or ("key" in target and row["key"].lower() != target["key"].lower())
             or not _valid_size(row.get("size_limit", 0))
             or type(row["local"]) is not bool or type(row.get("allowed", False)) is not bool):
         raise CommandExecutionError("Unexpected IIS collection response")

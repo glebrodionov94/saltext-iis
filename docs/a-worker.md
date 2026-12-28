@@ -3,9 +3,13 @@
 ```bash
 salt '*' iis_worker.list
 salt '*' iis_worker.list apppool=Web
+salt '*' iis_worker.get pid=1234
 ```
 
-Returns a list of `{pid, apppool}` records ordered by numeric process ID.
+`iis_worker.get` takes a positive unsigned 32-bit integer PID and returns
+the matching `{pid, apppool}` record or `None` if absent. PIDs can be reused.
+
+`iis_worker.list` returns a list of `{pid, apppool}` records ordered by numeric process ID.
 The optional `apppool` filter uses exact, case-insensitive names. Idle and
 absent pools both yield `[]`; use `iis_apppool.get` to check existence.
 Duplicate PIDs, malformed process identities and out-of-scope responses fail

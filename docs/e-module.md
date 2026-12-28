@@ -7,6 +7,17 @@ server endpoint, **not** a globalModules DLL installer. `get` and `remove` use
 The state ID defaults the `module` handler name. Verbs compare without order
 or case. A conflicting non-FastCGI handler is not adopted or removed.
 
+`iis_module.list(site=None)` returns only `FastCgiModule` mappings, in handler
+order, including inherited mappings at site scope. It returns `[]` if none
+match. Supported rows have the same fields as `get`, including `endpoint_setup`
+for the argument-free server endpoint. Unsupported mappings (including those
+with processor arguments) return only `{"name": "Demo", "supported": false}`.
+Other module types and unreferenced endpoints are not listed.
+
+```bash
+salt '*' iis_module.list site=Example
+```
+
 ```yaml
 demo-fastcgi:
   iis_module.present:

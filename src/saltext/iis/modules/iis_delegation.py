@@ -4,11 +4,26 @@ from saltext.iis.utils import backend as _backend
 from saltext.iis.utils import d_delegation as _resource
 
 __virtualname__ = "iis_delegation"
-__func_alias__ = {"set_": "set"}
+__func_alias__ = {"set_": "set", "list_": "list"}
 
 
 def __virtual__():
     return _backend.virtual(__virtualname__)
+
+
+def list_(location=None):
+    """Return delegation policy for supported sections in section name order.
+
+    Each row adds section to the fields returned by get. Omit location
+    for server scope. This does not read section content.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_delegation.list location='Default Web Site'
+    """
+    return _resource.inventory(location)
 
 
 def get(section, location=None):

@@ -6,6 +6,10 @@ versions, child applications or web.config. `get` reports the explicit section
 or null, **not** effective settings. `test` compares a complete local flag set
 without ordering or case sensitivity.
 
+`salt '*' iis_ssl.list` returns one `{site, bindings}` record per explicit
+site override. Inherited sites are omitted; `bindings: []` means an explicit
+zero, not inheritance. No overrides returns `[]`.
+
 ```yaml
 demo-require-client-cert:
   iis_ssl.present:

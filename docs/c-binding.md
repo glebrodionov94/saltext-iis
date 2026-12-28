@@ -13,6 +13,14 @@ SNI with HTTP/2 disabled. Only use flags supported by the installed IIS
 management API. These options can affect availability and TLS security;
 they do not configure machine-wide protocol policy.
 
+`iis_binding.get` returns the matching `list` row or `None` if the site or
+endpoint is absent. `*` selects the all-addresses binding, not any IP.
+Site and host comparisons ignore case. Ambiguous matches raise an error.
+
+```bash
+salt '*' iis_binding.get site=Demo port=8080 host_header=demo.example.org
+```
+
 ```yaml
 demo-web:
   iis_binding.present:

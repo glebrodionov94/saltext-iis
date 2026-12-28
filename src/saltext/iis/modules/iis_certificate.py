@@ -26,6 +26,23 @@ def list_(site=None):
     """
     return _resource.inventory(site)
 
+
+def get(site, ip_address="*", port=443, host_header=""):
+    """
+    Return the exact HTTPS certificate assignment as shown by ``list``, or
+    None if the site, binding or matching registration is absent. Ambiguous
+    matches raise an error. This does not read private keys or validate trust.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_certificate.get site=Demo port=8443 host_header=demo.example.org
+    """
+    selector = _binding.endpoint(site, "https", ip_address, port, host_header)
+    return _resource.lookup(selector)
+
+
 _ADD = _binding.GUARD + _resource.CHECK + r"""
 if (!$valid) { throw 'Certificate unavailable or invalid' }
 $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'

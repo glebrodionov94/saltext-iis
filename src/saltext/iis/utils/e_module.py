@@ -4,6 +4,24 @@ from salt.exceptions import CommandExecutionError, SaltInvocationError
 
 from saltext.iis.utils import backend, e_collection as collection, e_handler as handler
 
+_LIST = handler.SITE_SCOPE + """
+$paths = $null
+$rows = @(foreach ($entry in $items) {
+    if ($entry['modules'] -cne 'FastCgiModule') { continue }
+""" + handler.PROJECT_ROW + """
+    if (!$row.ContainsKey('supported')) {
+        if ($null -eq $paths) {
+            $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($endpoint in $config.GetSection('system.webServer/fastCgi').GetCollection()) {
+                if (!$endpoint['arguments']) { [void]$paths.Add($endpoint['fullPath']) }
+            }
+        }
+        $row.endpoint_setup = [bool]$row.script_processor -and $paths.Contains($row.script_processor)
+    }
+    $row
+})
+@{rows=$rows}
+"""
 _LOOKUP = handler.FIND + """
 if ($null -ne $row -and $row.modules -cne 'FastCgiModule') {
     throw 'Handler name belongs to another module'
@@ -64,6 +82,25 @@ def project(snapshot):
     result = {key: row[attr] for key, attr in _KEYS.items()}
     result["verb"] = [v.strip() for v in row["verb"].split(",")]
     result["endpoint_setup"] = snapshot["endpoint_setup"]
+    return result
+
+
+def inventory(site):
+    payload = dict(handler.scope_payload(site), inventory=True)
+    result = []
+    for row in handler.inventory_rows(backend.run(_LIST, payload)):
+        if "supported" in row:
+            result.append(row)
+            continue
+        if type(row.get("endpoint_setup")) is not bool or row.get("modules") != "FastCgiModule":
+            raise CommandExecutionError("Unexpected IIS FastCGI mapping")
+        mapping = dict(row)
+        found = mapping.pop("endpoint_setup")
+        mapping = handler.validate(mapping, dict(payload, name=row["name"]))
+        if "supported" in mapping:
+            result.append(mapping)
+        else:
+            result.append(project(dict(handler=mapping, endpoint_setup=found)))
     return result
 
 

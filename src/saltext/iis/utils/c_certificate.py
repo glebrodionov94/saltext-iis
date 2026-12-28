@@ -46,14 +46,29 @@ def describe(row, reg):
                 managed=app_id == identity(row))
 
 
-def inventory(site):
-    data = c_binding.observe(site, True, read_only=True)
+def _assignments(row, registrations):
     try:
-        return [describe(row, reg) for row in data["items"] if row["protocol"] == "https"
-                and (site is None or site.lower() == row["site"].lower())
-                for reg in data["ssl"] if matches(row, reg)]
+        return [describe(row, reg) for reg in registrations if matches(row, reg)]
     except (ValueError, KeyError, TypeError, AttributeError):
         raise CommandExecutionError("Malformed certificate inventory") from None
+
+
+def inventory(site):
+    data = c_binding.observe(site, True, read_only=True)
+    return [assignment for row in data["items"] if row["protocol"] == "https"
+            and (site is None or site.lower() == row["site"].lower())
+            for assignment in _assignments(row, data["ssl"])]
+
+
+def lookup(selector):
+    row, registrations = c_binding.lookup(selector, tls=True)
+    if row is None:
+        return None
+    assignments = _assignments(row, registrations)
+    if len(assignments) > 1:
+        raise CommandExecutionError("Ambiguous HTTP.sys registration")
+    return assignments[0] if assignments else None
+
 
 CHECK = r"""
 $options = @($p.options)

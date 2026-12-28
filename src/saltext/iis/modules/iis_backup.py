@@ -25,6 +25,22 @@ def list_():
     return _resource.inventory(_backend.run(_resource.READ + "@{items=$items}", {}))
 
 
+def get(name):
+    """
+    Return the manual backup's name and created_utc, or None if absent.
+    Names follow the create rules and match case-insensitively. This reads
+    directory metadata only and does not verify that a backup can be restored.
+
+    CLI Example:
+
+    .. code-block:: bash
+
+        salt '*' iis_backup.get name=Demo-001
+    """
+    _resource.validate(name)
+    return _resource.find(list_(), name)
+
+
 def _lookup(name):
     data = _backend.run(_resource.TARGET + "@{items=$items; safe=$safe}", {"name": name})
     if not isinstance(data, dict) or data.get("safe") is not True:

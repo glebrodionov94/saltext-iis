@@ -225,7 +225,22 @@ def _child(node, tag):
     return matches[0] if matches else node.appendChild(node.ownerDocument.createElement(tag))
 
 
-def _parse(data, payload, defaults):
+def _local_row(entry, payload, defaults):
+    row = dict(defaults, _inherited=False)
+    for key, attr in payload["attributes"].items():
+        if entry.hasAttribute(attr):
+            value = entry.getAttribute(attr)
+            if key == "allow_path_info":
+                value = {"true": True, "false": False}[value.lower()]
+            elif key == "response_buffer_limit":
+                _require(re.fullmatch("[0-9]+", value))
+                value = int(value)
+            row[key] = value
+    _require(row["path"] and row["verb"])
+    return row
+
+
+def _parse(data, payload, defaults, rows=None):
     text = "<configuration/>" if data is None else data.decode("utf-8-sig")
     _require("<!DOCTYPE" not in text and "\0" not in text)
     doc = minidom.parseString(text)
@@ -258,21 +273,26 @@ def _parse(data, payload, defaults):
         local[name] = node
         if name == "StaticFile":
             anchor = node
+        if rows is not None:
+            rows.append(_local_row(node, payload, defaults))
+            continue
         if name != payload["name"]:
             continue
         entry = node
-        row = dict(defaults, _inherited=False)
-        for key, attr in payload["attributes"].items():
-            if entry.hasAttribute(attr):
-                value = entry.getAttribute(attr)
-                if key == "allow_path_info":
-                    value = {"true": True, "false": False}[value.lower()]
-                elif key == "response_buffer_limit":
-                    _require(re.fullmatch("[0-9]+", value))
-                    value = int(value)
-                row[key] = value
-        _require(row["path"] and row["verb"])
+        row = _local_row(entry, payload, defaults)
     return handlers, entry, anchor, row, cleared, [name for name in local if name != payload["name"]]
+
+
+def web_inventory(payload):
+    """Read only local additions from one pinned application file."""
+    info = backend.run(_WEB, payload)
+    rows = []
+    try:
+        with _file(_path(info["root"]), False) as (data, _):
+            _parse(data, payload, info["defaults"], rows)
+    except Exception:
+        raise CommandExecutionError("Cannot safely read IIS application web.config") from None
+    return {"rows": rows}
 
 
 def _save(fd, data):
