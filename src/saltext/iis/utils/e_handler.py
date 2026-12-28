@@ -4,7 +4,7 @@ import re
 
 from salt.exceptions import CommandExecutionError, SaltInvocationError
 
-from saltext.iis.utils import backend, e_collection as collection
+from saltext.iis.utils import backend, e_collection as collection, handler_scope
 
 _ATTRIBUTES = {
     "name": "name", "path": "path", "verb": "verb", "type": "type",
@@ -31,7 +31,7 @@ _OPTIONS = {
                          r"(?:[\w.+()~-]+(?: [\w.+()~-]+)*\\)*[\w.+()~-]+(?: [\w.+()~-]+)*\.(?:exe|dll)"),
 }
 
-FIND = collection.SCOPE + """
+_LEGACY = collection.SCOPE + """
 # IsLocallyStored is true even for AppHost entries inherited from the
 # server into a location in the same file. Treat any root collision as
 # inherited, including a possible explicit site override.
@@ -42,14 +42,18 @@ if ($null -ne $p.site) {
         [void]$parentNames.Add($parent['name'])
     }
 }
+"""
+_ROW = """
 $entry = $null
 foreach ($item in $items) {
+    # With explicit clear, plan a new local entry, not an inherited edit.
+    if ($p.clear_inherited -and $parentNames.Contains($item['name'])) { continue }
     if ([string]::Equals($item['name'], $p.name, [StringComparison]::Ordinal)) {
         if ($null -ne $entry) { throw 'Duplicate handler' }
         $entry = $item
     }
 }
-if ($p.ensure_present -and $null -eq $entry -and $parentNames.Contains($p.name)) {
+if (!$p.clear_inherited -and $p.ensure_present -and $null -eq $entry -and $parentNames.Contains($p.name)) {
     throw 'Refusing to shadow suppressed handler'
 }
 $row = $null
@@ -71,6 +75,9 @@ if ($null -ne $entry) {
     }
 }
 """
+
+FIND = _LEGACY + _ROW
+_APP_FIND = handler_scope.APPHOST + _ROW
 
 UPDATE = """
 if ($parentNames.Contains($p.name)) { throw 'Refusing inherited handler change' }
@@ -115,10 +122,10 @@ $true
 """
 
 
-def target(name, site):
+def target(name, site, application=None, configuration_scope="apphost", clear_inherited=None):
     return dict(name=collection.text(name, "handler name"), site=collection.scope(site),
                 section="system.webServer/handlers", attributes=_ATTRIBUTES, enums=_ENUMS,
-                options=_OPTIONS)
+                options=_OPTIONS, **handler_scope.scope(site, application, configuration_scope, clear_inherited))
 
 
 def verbs(value):
@@ -193,8 +200,7 @@ def validate(row, payload):
 
 
 def read(payload):
-    row = backend.run(FIND + "$row", payload)
-    return validate(row, payload)
+    return observe(payload)["row"]
 
 
 def project(row):
@@ -213,16 +219,54 @@ def plan(row, desired):
     return collection.diff(project(row), desired, ("script_processor",))
 
 
+def observe(payload):
+    if not payload.get("application"):
+        row = backend.run(FIND + "$row", payload)
+        return {"row": validate(row, payload), "cleared": False}
+    if payload["configuration_scope"] == "web_config":
+        snapshot = handler_scope.web_config(payload)
+    else:
+        snapshot = backend.run(_APP_FIND + "@{row=$row;cleared=$cleared;neighbors=$neighbors}", payload)
+    if not (isinstance(snapshot, dict) and "row" in snapshot and type(snapshot.get("cleared")) is bool
+            and isinstance(snapshot.get("neighbors"), list)
+            and all(isinstance(name, str) for name in snapshot["neighbors"])):
+        raise CommandExecutionError("Unexpected IIS handler snapshot")
+    validate(snapshot["row"], payload)
+    return snapshot
+
+
+def _changes(payload, snapshot, desired):
+    changes = plan(snapshot["row"], desired)
+    if payload.get("clear_inherited") and not snapshot["cleared"]:
+        changes["clear_inherited"] = {"old": False, "new": True}
+    return changes
+
+
+def matches(payload, desired):
+    snapshot = observe(payload)
+    return snapshot["row"] is not None and not _changes(payload, snapshot, desired)
+
+
 def apply(payload, desired, test):
     payload = dict(payload, ensure_present=desired is not None)
+    expected = {}
 
     def write(before, changes):
-        values = {k: v["new"] for k, v in changes.items()}
-        return backend.run(FIND + UPDATE + COMMIT, dict(
-            payload, before=before, values=values, remove=desired is None,
+        if payload.get("application"):
+            expected.update(neighbors=before["neighbors"], cleared=before["cleared"] or payload["clear_inherited"])
+        values = {k: v["new"] for k, v in changes.items() if k in _ATTRIBUTES}
+        if payload.get("configuration_scope") == "web_config":
+            expected["root"] = before["root"]
+            return handler_scope.web_config(payload, before, None if desired is None else values)
+        script = _APP_FIND + handler_scope.CLEAR if payload.get("application") else FIND
+        return backend.run(script + UPDATE + COMMIT, dict(
+            payload, before=before["row"], cleared=before["cleared"], neighbors=before.get("neighbors"),
+            values=values, remove=desired is None,
         ))
 
-    def checked_plan(row):
-        return local_changes(row, plan(row, desired))
+    def checked_plan(snapshot):
+        if any(snapshot[key] != value for key, value in expected.items()):
+            raise CommandExecutionError("IIS changed handler inheritance or unrelated local handlers")
+        return local_changes(snapshot["row"], _changes(payload, snapshot, desired))
 
-    return collection.reconcile(test, lambda: read(payload), checked_plan, write)
+    return collection.reconcile(test, lambda: observe(payload), checked_plan, write)

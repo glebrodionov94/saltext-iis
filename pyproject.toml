@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "saltext-iis"
-version = "0.1.0.dev1"
+version = "0.1.0.dev2"
 description = "Salt extension for Microsoft Internet Information Services (IIS)"
 readme = "README.md"
 license = "Apache-2.0"
