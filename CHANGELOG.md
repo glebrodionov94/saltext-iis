@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6 (unreleased)
+## 0.6 — 2026-12-28
 
 - Add server version, information, installed IIS features and selective inventory.
 - Add explicit pool recycling, guarded backup restore, binding reconciliation and configuration checks for bindings, certificate assignments and containers.
